@@ -1,0 +1,6 @@
+boto3
+chromadb
+pypdf
+python-docx
+beautifulsoup4
+python-dotenv
