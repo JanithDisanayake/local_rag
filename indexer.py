@@ -34,7 +34,22 @@ def read_file(path):
 
     if ext in (".html", ".htm"):
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            return BeautifulSoup(f.read(), "html.parser").get_text(separator="\n")
+            soup = BeautifulSoup(f.read(), "html.parser")
+
+        # Visible page text (headings, paragraphs, nav, etc.)
+        visible_text = soup.get_text(separator="\n")
+
+        # Some sites (React/Angular/Svelte especially) keep real content -
+        # like a structured experience/projects array - inline inside
+        # <script> tags rather than in the visible DOM. BeautifulSoup's
+        # get_text() skips script content by default, so pull it back in
+        # separately rather than losing it.
+        script_text = "\n".join(
+            s.get_text() for s in soup.find_all("script")
+            if not s.attrs.get("src") and s.get_text().strip()
+        )
+
+        return f"{visible_text}\n\n{script_text}".strip()
 
     if ext == ".pdf":
         reader = PdfReader(path)
