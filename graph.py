@@ -67,6 +67,21 @@ _memory = MemorySaver()
 graph = _builder.compile(checkpointer=_memory)
 
 
+def _extract_text(content):
+    """AIMessage.content is a plain string normally, but becomes a list of
+    content blocks (e.g. a reasoning block plus a text block) when the model
+    does extended reasoning. Pull out just the text either way."""
+    if isinstance(content, str):
+        return content
+
+    parts = [
+        block.get("text", "")
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    return "\n".join(parts).strip()
+
+
 def ask(thread_id: str, question: str):
     """Ask a question within a given conversation thread. Returns (answer, sources)."""
     from langchain_core.messages import HumanMessage
@@ -75,6 +90,6 @@ def ask(thread_id: str, question: str):
         {"messages": [HumanMessage(content=question)]},
         config={"configurable": {"thread_id": thread_id}},
     )
-    answer = result["messages"][-1].content
+    answer = _extract_text(result["messages"][-1].content)
     sources = result.get("sources", [])
     return answer, sources
