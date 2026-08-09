@@ -1,39 +1,41 @@
 """
-Streamlit chat interface for this project's RAG index.
-Same index, same bedrock.py, same auto-index-on-first-run behavior as chat.py -
-just rendered as a chat UI instead of a terminal loop.
+Streamlit chat interface for this project's RAG index. Remembers earlier
+turns in the same browser session via LangGraph's per-thread memory.
 
 Usage:
     streamlit run streamlit_app.py
 """
 
+import uuid
+
 import streamlit as st
-import chromadb
 
 import config
 from indexer import build_index
-from bedrock import embed, ask
+from vectorstore import vectorstore
+from graph import ask
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
 
 
 @st.cache_resource
-def get_collection():
-    db = chromadb.PersistentClient(path=config.CHROMA_DIR)
-    collection = db.get_or_create_collection(config.COLLECTION_NAME)
-    if collection.count() == 0:
+def ensure_index():
+    if not vectorstore.get()["ids"]:
         with st.spinner("No index yet - building one from this project's files..."):
-            build_index(collection)
-    return collection
+            build_index(vectorstore)
+    return len(vectorstore.get()["ids"])
 
 
-collection = get_collection()
+chunk_count = ensure_index()
 
-st.title("Local RAG")
-st.caption(f"Scoped to this project's files · {collection.count()} chunks indexed")
+if "thread_id" not in st.session_state:
+    st.session_state.thread_id = str(uuid.uuid4())  # one conversation per browser session
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
+st.title("Local RAG")
+st.caption(f"Scoped to this project's files - {chunk_count} chunks indexed")
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -50,19 +52,7 @@ if question:
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
-            results = collection.query(query_embeddings=[embed(question)], n_results=config.TOP_K)
-            chunks = [
-                {"source": meta["source"], "text": doc}
-                for doc, meta in zip(results["documents"][0], results["metadatas"][0])
-            ]
-
-            if not chunks:
-                answer = "Nothing relevant found in this project."
-                sources = []
-            else:
-                answer = ask(question, chunks)
-                sources = sorted(set(c["source"] for c in chunks))
-
+            answer, sources = ask(st.session_state.thread_id, question)
         st.write(answer)
         if sources:
             st.caption("sources: " + ", ".join(sources))

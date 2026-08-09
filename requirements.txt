@@ -1,6 +1,12 @@
-boto3
+langchain
+langchain-core
+langchain-aws
+langchain-chroma
+langgraph
 chromadb
+boto3
+python-dotenv
 pypdf
 python-docx
 beautifulsoup4
-python-dotenv
+streamlit

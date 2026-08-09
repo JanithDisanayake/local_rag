@@ -5,18 +5,14 @@ Run this after you've changed project files.
 Usage: python ingest.py
 """
 
-import chromadb
-import config
 from indexer import build_index
+from vectorstore import vectorstore
 
 
 def main():
-    db = chromadb.PersistentClient(path=config.CHROMA_DIR)
-    collection = db.get_or_create_collection(config.COLLECTION_NAME)
-
-    build_index(collection)
-
-    print(f"\nDone. {collection.count()} chunks stored in {config.CHROMA_DIR}")
+    build_index(vectorstore)
+    count = len(vectorstore.get()["ids"])
+    print(f"\nDone. {count} chunks stored in the local Chroma database.")
 
 
 if __name__ == "__main__":

@@ -1,15 +1,16 @@
 """
-Shared logic for turning the project's files into chunks in Chroma.
-Used by both ingest.py (manual re-index) and chat.py (auto-index on first run).
+Shared logic for turning the project's files into chunks in the vector store.
+Used by both ingest.py (manual re-index) and chat.py/streamlit_app.py
+(auto-index on first run).
 """
 
 import os
 from pypdf import PdfReader
 import docx
 from bs4 import BeautifulSoup
+from langchain_core.documents import Document
 
 import config
-from bedrock import embed
 
 # Folders never walked into. Note: .local_rag itself is skipped automatically
 # below because its name starts with "." - no need to list it here.
@@ -17,7 +18,8 @@ EXCLUDE_DIRS = {"chroma_db", "venv", ".venv", "__pycache__", "node_modules"}
 
 # This tool's own files - never treated as project content
 EXCLUDE_FILES = {
-    "config.py", "bedrock.py", "indexer.py", "ingest.py", "chat.py",
+    "config.py", "bedrock.py", "vectorstore.py", "graph.py", "indexer.py",
+    "ingest.py", "chat.py", "streamlit_app.py", "s3vectors_sync.py",
     "requirements.txt", "README.md",
 }
 
@@ -55,7 +57,7 @@ def chunk(text):
     return [p.strip() for p in pieces if p.strip()]
 
 
-def build_index(collection):
+def build_index(vectorstore):
     """Walk the project folder and upsert every supported file's chunks."""
     for root, dirs, files in os.walk(config.PROJECT_DIR):
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not d.startswith(".")]
@@ -73,10 +75,11 @@ def build_index(collection):
             pieces = chunk(text)
             print(f"{source}: {len(pieces)} chunks")
 
-            for i, piece in enumerate(pieces):
-                collection.upsert(
-                    ids=[f"{source}::{i}"],
-                    documents=[piece],
-                    metadatas=[{"source": source}],
-                    embeddings=[embed(piece)],
-                )
+            documents = [
+                Document(page_content=piece, metadata={"source": source, "chunk_index": i})
+                for i, piece in enumerate(pieces)
+            ]
+            ids = [f"{source}::{i}" for i in range(len(pieces))]
+
+            if documents:
+                vectorstore.add_documents(documents, ids=ids)
