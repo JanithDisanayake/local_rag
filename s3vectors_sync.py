@@ -20,14 +20,14 @@ The IAM identity needs s3vectors:* permissions on the target bucket/index.
 
 --------------------------------------------------------------------------
 FIRST TIME (you):
-  python s3vectors_sync.py setup   --bucket my-rag-vectors --index local-rag-index
-  python s3vectors_sync.py backup  --bucket my-rag-vectors --index local-rag-index --full
+  python s3vectors_sync.py --bucket local-rag-vectors --index local-rag-index --chroma-path "./chroma_db" --collection project_docs setup
+  python s3vectors_sync.py --bucket local-rag-vectors --index local-rag-index --chroma-path "./chroma_db" --collection project_docs backup --full
 
 EVERY TIME AFTER (you, after re-ingesting / updating docs):
-  python s3vectors_sync.py backup  --bucket my-rag-vectors --index local-rag-index
+  python s3vectors_sync.py --bucket local-rag-vectors --index local-rag-index --chroma-path "./chroma_db" --collection project_docs backup
 
 FRIEND'S SIDE (pull it down into their own local Chroma):
-  python s3vectors_sync.py restore --bucket my-rag-vectors --index local-rag-index
+  python s3vectors_sync.py --bucket local-rag-vectors --index local-rag-index --chroma-path "./chroma_db" --collection project_docs restore
 --------------------------------------------------------------------------
 """
 
@@ -45,9 +45,9 @@ import chromadb
 # ---------------------------------------------------------------------------
 # Config defaults - override via CLI flags
 # ---------------------------------------------------------------------------
-DEFAULT_CHROMA_PATH = ".local_rag/chroma_db"
-DEFAULT_COLLECTION = "my_docs"
-MANIFEST_PATH = ".local_rag/s3vectors_manifest.json"
+DEFAULT_CHROMA_PATH = "./chroma_db"
+DEFAULT_COLLECTION = "project_docs"
+MANIFEST_PATH = "./s3vectors_manifest.json"
 BATCH_SIZE = 200  # vectors per put_vectors / delete_vectors call (stay well under API limits)
 DISTANCE_METRIC = "cosine"  # match whatever your Chroma collection uses
 
@@ -97,7 +97,8 @@ def cmd_setup(args):
     # Figure out embedding dimensionality from the local Chroma collection
     coll = get_chroma_collection(args.chroma_path, args.collection)
     peek = coll.peek(limit=1)
-    if not peek["embeddings"]:
+    # After (works whether peek() returns a list or a numpy array):
+    if len(peek["embeddings"]) == 0:
         print("ERROR: local Chroma collection is empty - can't infer vector dimension.")
         sys.exit(1)
     dimension = len(peek["embeddings"][0])
@@ -126,7 +127,7 @@ def cmd_setup(args):
             raise
 
     print("\nSetup complete. Next step:")
-    print(f"  python s3vectors_sync.py backup --bucket {args.bucket} --index {args.index} --full")
+    print(f"  python s3vectors_sync.py --bucket {args.bucket} --index {args.index} --chroma-path {args.chroma_path} --collection {args.collection} backup --full")
 
 
 # ---------------------------------------------------------------------------
