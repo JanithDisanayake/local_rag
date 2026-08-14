@@ -12,6 +12,8 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # --- Bedrock models (verify these for your account, see README) ---
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+S3_VECTOR_BUCKET = os.environ.get("S3_VECTOR_BUCKET", "")
+S3_VECTOR_INDEX = os.environ.get("S3_VECTOR_INDEX", "")
 EMBED_MODEL_ID = "amazon.titan-embed-text-v2:0"
 CHAT_MODEL_ID = "openai.gpt-oss-120b-1:0"
 

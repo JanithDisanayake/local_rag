@@ -6,7 +6,10 @@ Usage:
     streamlit run streamlit_app.py
 """
 
+import contextlib
+import io
 import uuid
+from types import SimpleNamespace
 
 import streamlit as st
 
@@ -14,8 +17,59 @@ import config
 from indexer import build_index
 from vectorstore import vectorstore
 from graph import ask
+from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
+
+
+def run_sync_command(command):
+    """Run a sync command with the same settings used by the CLI."""
+    if not config.S3_VECTOR_BUCKET or not config.S3_VECTOR_INDEX:
+        st.sidebar.error("Set S3_VECTOR_BUCKET and S3_VECTOR_INDEX in .env first.")
+        return
+
+    args = SimpleNamespace(
+        bucket=config.S3_VECTOR_BUCKET,
+        index=config.S3_VECTOR_INDEX,
+        chroma_path=config.CHROMA_DIR,
+        collection=config.COLLECTION_NAME,
+        region=config.AWS_REGION,
+        full=False,
+    )
+    output = io.StringIO()
+    command_function = {
+        "setup": cmd_setup,
+        "status": cmd_status,
+        "backup": cmd_backup,
+        "restore": cmd_restore,
+    }[command]
+
+    try:
+        with contextlib.redirect_stdout(output):
+            command_function(args)
+    except (Exception, SystemExit) as error:
+        st.sidebar.error(f"{command.title()} failed: {error}")
+    else:
+        st.sidebar.success(f"{command.title()} complete")
+    finally:
+        if output.getvalue():
+            st.sidebar.code(output.getvalue())
+
+
+with st.sidebar:
+    st.header("S3 Vectors")
+    st.caption(f"{config.S3_VECTOR_BUCKET or 'Bucket not configured'}")
+    st.caption(f"Index: {config.S3_VECTOR_INDEX or 'not configured'}")
+    st.caption(f"Local: {config.COLLECTION_NAME}")
+
+    if st.button("Setup", use_container_width=True):
+        run_sync_command("setup")
+    if st.button("Status", use_container_width=True):
+        run_sync_command("status")
+    if st.button("Backup", use_container_width=True):
+        run_sync_command("backup")
+    if st.button("Restore", use_container_width=True):
+        run_sync_command("restore")
 
 
 @st.cache_resource

@@ -67,6 +67,10 @@ Runtime actions, nothing else in your account.
    `.env` is gitignored, so the key never gets committed. `config.py` loads
    it automatically, and boto3 picks it up from there - no `aws configure`,
    no access key/secret needed.
+       For S3 Vectors sync, also add `S3_VECTOR_BUCKET` and `S3_VECTOR_INDEX` to
+       `.env`. The Streamlit app uses these values for its sidebar sync buttons.
+       `CHROMA_DIR` and `COLLECTION_NAME` stay fixed in `config.py` so chat and
+       sync always use the same local collection.
 4. Confirm your model IDs. Bedrock API keys don't cover the CLI's
    `list-foundation-models`/`list-inference-profiles` commands (those need
    separate IAM credentials), so the easiest way is to check directly in the
