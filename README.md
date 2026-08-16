@@ -5,6 +5,12 @@ Search happens locally (Chroma, stored right here in `.local_rag/chroma_db`);
 only embedding and answer generation go out to Bedrock. No subscription -
 pay per token, that's it.
 
+This is a source-available, bring-your-own-key tool. Your documents and
+Bedrock credentials stay on your machine unless you choose to use the optional
+cloud vector store. Bedrock still receives the text needed to create
+embeddings and generate answers, so review your data policy before indexing
+sensitive content.
+
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
 project, recursively.
 
@@ -113,3 +119,32 @@ Everything adjustable lives in `config.py`:
 
 To exclude more files or folders (e.g. build output, `.git`), add them to
 `EXCLUDE_DIRS` / `EXCLUDE_FILES` at the top of `indexer.py`.
+
+## Development
+
+Run the offline test suite from this directory:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests do not call AWS or require a Bedrock key. Use `.env.example` as the
+template for local credentials, and never commit `.env`.
+
+## Licensing and commercial use
+
+Individuals may use and modify this project for personal, educational, and
+other non-commercial purposes under the [Personal Use License](LICENSE).
+
+Businesses and organizations need a separate commercial license for internal
+use, redistribution, private hosting, SaaS, embedding, resale, or
+white-labeling. See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for the
+commercial licensing policy.
+
+This project is source-available, not OSI-approved open source. Hosted
+operation, private AWS/VPC deployments, support, and custom integrations may
+be offered under commercial agreements.
+
+Bug reports, documentation improvements, tests, and small features are
+welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
+before opening an issue.

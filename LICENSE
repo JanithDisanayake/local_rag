@@ -1,0 +1,38 @@
+Copyright (c) 2026 Janith Disanayake
+
+## Personal Use License
+
+Subject to the terms below, the copyright holder grants each individual person
+a worldwide, non-exclusive, non-transferable, royalty-free license to use,
+copy, and modify this software for personal, educational, and other
+non-commercial purposes.
+
+## Commercial use requires a separate license
+
+Without a separate written commercial license, you may not:
+
+- use the software for a business or organization's internal operations;
+- distribute, sublicense, sell, or resell the software;
+- host the software for third parties or provide it as a service;
+- embed the software in a commercial product or service; or
+- white-label, rebrand, or commercially redistribute the software.
+
+Commercial licensing terms are described in `LICENSE-COMMERCIAL.md`. A
+commercial license becomes effective only through a separate written
+agreement with the copyright holder.
+
+## Contributions
+
+Contributions are accepted only from people who have the right to submit them
+under terms that allow the copyright holder to distribute them under this
+license and under a commercial license.
+
+## Disclaimer
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
