@@ -3,7 +3,7 @@ Streamlit chat interface for this project's RAG index. Remembers earlier
 turns in the same browser session via LangGraph's per-thread memory.
 
 Usage:
-    streamlit run streamlit_app.py
+    streamlit run app.py
 """
 
 import contextlib

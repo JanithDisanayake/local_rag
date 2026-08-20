@@ -1,6 +1,6 @@
 """
 Shared logic for turning the project's files into chunks in the vector store.
-Used by both ingest.py (manual re-index) and chat.py/streamlit_app.py
+Used by both ingest.py (manual re-index) and chat.py/app.py
 (auto-index on first run).
 """
 
@@ -19,7 +19,7 @@ EXCLUDE_DIRS = {"chroma_db", "venv", ".venv", "__pycache__", "node_modules"}
 # This tool's own files - never treated as project content
 EXCLUDE_FILES = {
     "config.py", "bedrock.py", "vectorstore.py", "graph.py", "indexer.py",
-    "ingest.py", "chat.py", "streamlit_app.py", "s3vectors_sync.py",
+    "ingest.py", "chat.py", "app.py", "s3vectors_sync.py",
     "requirements.txt", "README.md",
 }
 

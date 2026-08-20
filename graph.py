@@ -1,7 +1,7 @@
 """
 The retrieve-then-generate flow, built as a LangGraph graph so conversation
 history persists across turns (per thread_id) without any manual list-
-juggling in chat.py or streamlit_app.py.
+juggling in chat.py or app.py.
 
 Same behavior as before: retrieve top-K chunks, answer grounded in them.
 The graph adds one thing on top - each thread_id keeps its own running
