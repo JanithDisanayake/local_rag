@@ -14,18 +14,40 @@ from langchain_aws import ChatBedrockConverse, BedrockEmbeddings
 
 import config
 
-if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
-    raise RuntimeError(
-        "AWS_BEARER_TOKEN_BEDROCK is not set. Add your Bedrock API key to "
-        ".env - see .env.example."
-    )
 
-embeddings = BedrockEmbeddings(
+class BedrockConfigurationError(RuntimeError):
+    """Raised when Bedrock is used without the required local configuration."""
+
+
+def _require_bedrock_token():
+    if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
+        raise BedrockConfigurationError(
+            "Bedrock API key is not configured. Copy .env.example to .env, "
+            "set AWS_BEARER_TOKEN_BEDROCK, and try again."
+        )
+
+
+class ActionableBedrockEmbeddings(BedrockEmbeddings):
+    def embed_documents(self, texts):
+        _require_bedrock_token()
+        return super().embed_documents(texts)
+
+    def embed_query(self, text):
+        _require_bedrock_token()
+        return super().embed_query(text)
+
+
+class ActionableChatBedrockConverse(ChatBedrockConverse):
+    def invoke(self, *args, **kwargs):
+        _require_bedrock_token()
+        return super().invoke(*args, **kwargs)
+
+embeddings = ActionableBedrockEmbeddings(
     model_id=config.EMBED_MODEL_ID,
     region_name=config.AWS_REGION,
 )
 
-llm = ChatBedrockConverse(
+llm = ActionableChatBedrockConverse(
     model_id=config.CHAT_MODEL_ID,
     region_name=config.AWS_REGION,
     max_tokens=1024,
