@@ -8,18 +8,25 @@ Usage:
 
 import contextlib
 import io
+import json
 import uuid
 from types import SimpleNamespace
 
 import streamlit as st
 
 import config
-from indexer import build_index
+from indexer import build_index, get_index_status
 from vectorstore import vectorstore
 from graph import ask
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
+
+
+def render_sources(sources):
+    if sources:
+        st.markdown("**Sources**")
+        st.markdown("\n".join(f"- `{source}`" for source in sources))
 
 
 def run_sync_command(command):
@@ -71,16 +78,25 @@ with st.sidebar:
     if st.button("Restore", use_container_width=True):
         run_sync_command("restore")
 
+    refresh_requested = st.button("Refresh index", use_container_width=True)
 
-@st.cache_resource
-def ensure_index():
-    if not vectorstore.get()["ids"]:
-        with st.spinner("No index yet - building one from this project's files..."):
+
+def ensure_index(refresh=False):
+    if refresh or not vectorstore.get()["ids"]:
+        message = "Refreshing index..." if refresh else "Building index from this project's files..."
+        with st.spinner(message):
             build_index(vectorstore)
-    return len(vectorstore.get()["ids"])
+    return get_index_status(vectorstore)
 
 
-chunk_count = ensure_index()
+index_status = ensure_index(refresh_requested)
+with st.sidebar:
+    st.divider()
+    st.subheader("Index status")
+    st.metric("Files", index_status["file_count"])
+    st.metric("Chunks", index_status["chunk_count"])
+    last_refresh = index_status["last_refresh"] or "Never"
+    st.caption(f"Last refresh: {last_refresh.replace('T', ' ')[:19]}")
 
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())  # one conversation per browser session
@@ -88,27 +104,84 @@ if "thread_id" not in st.session_state:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+with st.sidebar:
+    if st.button("New conversation", use_container_width=True):
+        st.session_state.thread_id = str(uuid.uuid4())
+        st.session_state.messages = []
+        st.session_state.pop("pending_question", None)
+        st.rerun()
+
 st.title("Local RAG")
-st.caption(f"Scoped to this project's files - {chunk_count} chunks indexed")
+st.caption(
+    f"Scoped to this project's files - {index_status['file_count']} files, "
+    f"{index_status['chunk_count']} chunks indexed"
+)
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.write(msg["content"])
-        if msg.get("sources"):
-            st.caption("sources: " + ", ".join(msg["sources"]))
 
-question = st.chat_input("Ask something about this project...")
-
-if question:
+def submit_question(question):
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.write(question)
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
-            answer, sources = ask(st.session_state.thread_id, question)
+            try:
+                answer, sources = ask(st.session_state.thread_id, question)
+            except Exception as error:
+                answer, sources = f"I couldn't answer that: {error}", []
+                st.error(answer)
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": answer,
+                        "sources": sources,
+                        "retry_question": question,
+                    }
+                )
+                return
         st.write(answer)
-        if sources:
-            st.caption("sources: " + ", ".join(sources))
+        render_sources(sources)
 
     st.session_state.messages.append({"role": "assistant", "content": answer, "sources": sources})
+
+for message_index, msg in enumerate(st.session_state.messages):
+    with st.chat_message(msg["role"]):
+        if msg.get("retry_question"):
+            st.error(msg["content"])
+            if st.button("Retry", key=f"retry-{message_index}"):
+                st.session_state.pending_question = msg["retry_question"]
+                st.session_state.messages.pop(message_index)
+                st.rerun()
+        else:
+            st.write(msg["content"])
+            render_sources(msg.get("sources", []))
+
+if not st.session_state.messages:
+    st.write("Ask about the project's files to get started.")
+    st.caption("Try one of these")
+    for example in (
+        "What does this project do?",
+        "Where is the main entry point?",
+        "How is the project structured?",
+    ):
+        if st.button(example, key=f"example-{example}", use_container_width=True):
+            st.session_state.pending_question = example
+            st.rerun()
+
+if st.session_state.get("messages"):
+    export_data = json.dumps(st.session_state.messages, indent=2)
+    st.download_button(
+        "Export conversation",
+        data=export_data,
+        file_name="local-rag-conversation.json",
+        mime="application/json",
+    )
+
+if st.session_state.get("pending_question"):
+    pending_question = st.session_state.pop("pending_question")
+    submit_question(pending_question)
+
+question = st.chat_input("Ask something about this project...")
+
+if question:
+    submit_question(question)

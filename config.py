@@ -20,6 +20,7 @@ CHAT_MODEL_ID = "openai.gpt-oss-120b-1:0"
 # --- Local vector store (kept inside .local_rag, not the project root) ---
 CHROMA_DIR = os.path.join(BASE_DIR, "chroma_db")
 COLLECTION_NAME = "project_docs"
+INDEX_STATUS_PATH = os.path.join(CHROMA_DIR, "index_status.json")
 
 # --- Chunking ---
 CHUNK_SIZE = 1000

@@ -4,7 +4,10 @@ Used by both ingest.py (manual re-index) and chat.py/app.py
 (auto-index on first run).
 """
 
+import hashlib
+import json
 import os
+from datetime import datetime, timezone
 from pypdf import PdfReader
 import docx
 from bs4 import BeautifulSoup
@@ -72,12 +75,36 @@ def chunk(text):
     return [p.strip() for p in pieces if p.strip()]
 
 
+def _file_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def get_index_status(vectorstore):
+    """Return counts and the last completed refresh time for the index."""
+    data = vectorstore.get(include=["metadatas"])
+    sources = {
+        metadata.get("source")
+        for metadata in data.get("metadatas", [])
+        if metadata and metadata.get("source")
+    }
+    last_refresh = None
+    if os.path.exists(config.INDEX_STATUS_PATH):
+        with open(config.INDEX_STATUS_PATH, "r", encoding="utf-8") as file:
+            last_refresh = json.load(file).get("last_refresh")
+    return {
+        "file_count": len(sources),
+        "chunk_count": len(data.get("ids", [])),
+        "last_refresh": last_refresh,
+    }
+
+
 def build_index(vectorstore):
-    """Walk the project folder and upsert every supported file's chunks."""
-    for root, dirs, files in os.walk(config.PROJECT_DIR):
+    """Incrementally reconcile project files with the vector store."""
+    project_files = {}
+    for root, dirs, filenames in os.walk(config.PROJECT_DIR):
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not d.startswith(".")]
 
-        for filename in files:
+        for filename in filenames:
             if filename in EXCLUDE_FILES or filename.startswith("."):
                 continue
 
@@ -87,14 +114,55 @@ def build_index(vectorstore):
                 continue  # unsupported file type
 
             source = os.path.relpath(path, config.PROJECT_DIR)
-            pieces = chunk(text)
-            print(f"{source}: {len(pieces)} chunks")
+            project_files[source] = (text, _file_hash(text))
 
-            documents = [
-                Document(page_content=piece, metadata={"source": source, "chunk_index": i})
-                for i, piece in enumerate(pieces)
-            ]
-            ids = [f"{source}::{i}" for i in range(len(pieces))]
+    existing = vectorstore.get(include=["metadatas"])
+    existing_by_source = {}
+    for doc_id, metadata in zip(existing.get("ids", []), existing.get("metadatas", [])):
+        if metadata and metadata.get("source"):
+            existing_by_source.setdefault(metadata["source"], []).append(doc_id)
 
-            if documents:
-                vectorstore.add_documents(documents, ids=ids)
+    current_sources = set(project_files)
+    stale_ids = [
+        doc_id
+        for source, ids in existing_by_source.items()
+        if source not in current_sources
+        for doc_id in ids
+    ]
+    if stale_ids:
+        vectorstore.delete(ids=stale_ids)
+
+    for source, (text, file_hash) in project_files.items():
+        source_ids = existing_by_source.get(source, [])
+        source_metadata = [
+            metadata
+            for doc_id, metadata in zip(existing.get("ids", []), existing.get("metadatas", []))
+            if doc_id in source_ids and metadata
+        ]
+        if source_metadata and all(metadata.get("file_hash") == file_hash for metadata in source_metadata):
+            continue
+
+        if source_ids:
+            vectorstore.delete(ids=source_ids)
+
+        pieces = chunk(text)
+        print(f"{source}: {len(pieces)} chunks")
+        documents = [
+            Document(
+                page_content=piece,
+                metadata={"source": source, "chunk_index": i, "file_hash": file_hash},
+            )
+            for i, piece in enumerate(pieces)
+        ]
+        if documents:
+            vectorstore.add_documents(
+                documents,
+                ids=[f"{source}::{i}" for i in range(len(pieces))],
+            )
+
+    status = get_index_status(vectorstore)
+    status["last_refresh"] = datetime.now(timezone.utc).isoformat()
+    os.makedirs(os.path.dirname(config.INDEX_STATUS_PATH), exist_ok=True)
+    with open(config.INDEX_STATUS_PATH, "w", encoding="utf-8") as file:
+        json.dump(status, file, indent=2)
+    return status

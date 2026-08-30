@@ -10,9 +10,11 @@ from vectorstore import vectorstore
 
 
 def main():
-    build_index(vectorstore)
-    count = len(vectorstore.get()["ids"])
-    print(f"\nDone. {count} chunks stored in the local Chroma database.")
+    status = build_index(vectorstore)
+    print(
+        f"\nDone. {status['file_count']} files and "
+        f"{status['chunk_count']} chunks stored in the local Chroma database."
+    )
 
 
 if __name__ == "__main__":
