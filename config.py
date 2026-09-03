@@ -21,6 +21,9 @@ CHAT_MODEL_ID = "openai.gpt-oss-120b-1:0"
 CHROMA_DIR = os.path.join(BASE_DIR, "chroma_db")
 COLLECTION_NAME = "project_docs"
 INDEX_STATUS_PATH = os.path.join(CHROMA_DIR, "index_status.json")
+CONVERSATIONS_PATH = os.path.join(CHROMA_DIR, "conversations.json")
+CONVERSATION_NAMES_PATH = os.path.join(CHROMA_DIR, "conversation_names.json")
+CONVERSATION_UPDATED_PATH = os.path.join(CHROMA_DIR, "conversation_updated.json")
 
 # --- Chunking ---
 CHUNK_SIZE = 1000

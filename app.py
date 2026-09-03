@@ -9,7 +9,9 @@ Usage:
 import contextlib
 import io
 import json
+import os
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import streamlit as st
@@ -27,6 +29,60 @@ def render_sources(sources):
     if sources:
         st.markdown("**Sources**")
         st.markdown("\n".join(f"- `{source}`" for source in sources))
+
+
+def load_conversations():
+    if not os.path.exists(config.CONVERSATIONS_PATH):
+        return {}
+    try:
+        with open(config.CONVERSATIONS_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_conversations(conversations):
+    os.makedirs(os.path.dirname(config.CONVERSATIONS_PATH), exist_ok=True)
+    temporary_path = f"{config.CONVERSATIONS_PATH}.tmp"
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(conversations, file, indent=2)
+    os.replace(temporary_path, config.CONVERSATIONS_PATH)
+
+
+def load_conversation_names():
+    if not os.path.exists(config.CONVERSATION_NAMES_PATH):
+        return {}
+    try:
+        with open(config.CONVERSATION_NAMES_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_conversation_names(names):
+    os.makedirs(os.path.dirname(config.CONVERSATION_NAMES_PATH), exist_ok=True)
+    temporary_path = f"{config.CONVERSATION_NAMES_PATH}.tmp"
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(names, file, indent=2)
+    os.replace(temporary_path, config.CONVERSATION_NAMES_PATH)
+
+
+def load_conversation_updated():
+    if not os.path.exists(config.CONVERSATION_UPDATED_PATH):
+        return {}
+    try:
+        with open(config.CONVERSATION_UPDATED_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_conversation_updated(updated):
+    os.makedirs(os.path.dirname(config.CONVERSATION_UPDATED_PATH), exist_ok=True)
+    temporary_path = f"{config.CONVERSATION_UPDATED_PATH}.tmp"
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(updated, file, indent=2)
+    os.replace(temporary_path, config.CONVERSATION_UPDATED_PATH)
 
 
 def run_sync_command(command):
@@ -98,18 +154,125 @@ with st.sidebar:
     last_refresh = index_status["last_refresh"] or "Never"
     st.caption(f"Last refresh: {last_refresh.replace('T', ' ')[:19]}")
 
+if "conversation_history" not in st.session_state:
+    st.session_state.conversation_history = load_conversations()
+if "conversation_names" not in st.session_state:
+    st.session_state.conversation_names = load_conversation_names()
+if "conversation_updated" not in st.session_state:
+    st.session_state.conversation_updated = load_conversation_updated()
+
 if "thread_id" not in st.session_state:
-    st.session_state.thread_id = str(uuid.uuid4())  # one conversation per browser session
+    saved_thread_id = st.query_params.get("conversation")
+    if saved_thread_id not in st.session_state.conversation_history:
+        saved_thread_id = str(uuid.uuid4())
+        st.session_state.conversation_history[saved_thread_id] = []
+    st.session_state.thread_id = saved_thread_id
+    st.session_state.messages = list(
+        st.session_state.conversation_history[saved_thread_id]
+    )
+    st.session_state.hydrated_threads = set()
+    st.query_params["conversation"] = saved_thread_id
+elif st.session_state.thread_id not in st.session_state.conversation_history:
+    st.session_state.conversation_history[st.session_state.thread_id] = list(
+        st.session_state.get("messages", [])
+    )
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
 with st.sidebar:
     if st.button("New conversation", use_container_width=True):
-        st.session_state.thread_id = str(uuid.uuid4())
-        st.session_state.messages = []
+        st.session_state.conversation_history[st.session_state.thread_id] = list(
+            st.session_state.messages
+        )
+        empty_thread_id = next(
+            (
+                thread_id
+                for thread_id, messages in st.session_state.conversation_history.items()
+                if not messages
+            ),
+            None,
+        )
+        if empty_thread_id is None:
+            empty_thread_id = str(uuid.uuid4())
+            st.session_state.conversation_history[empty_thread_id] = []
+            st.session_state.conversation_updated[empty_thread_id] = datetime.now(
+                timezone.utc
+            ).isoformat()
+        st.session_state.thread_id = empty_thread_id
+        st.session_state.messages = list(
+            st.session_state.conversation_history[empty_thread_id]
+        )
+        st.session_state.hydrated_threads.add(empty_thread_id)
+        st.query_params["conversation"] = st.session_state.thread_id
+        save_conversations(st.session_state.conversation_history)
+        save_conversation_updated(st.session_state.conversation_updated)
         st.session_state.pop("pending_question", None)
         st.rerun()
+
+    if st.session_state.conversation_history:
+        st.subheader("Conversation history")
+        conversation_ids = list(st.session_state.conversation_history)
+        conversation_ids = sorted(
+            enumerate(conversation_ids),
+            key=lambda item: (
+                bool(st.session_state.conversation_updated.get(item[1])),
+                st.session_state.conversation_updated.get(item[1], ""),
+                item[0],
+            ),
+            reverse=True,
+        )
+        conversation_ids = [item[1] for item in conversation_ids]
+        for history_thread_id in conversation_ids:
+            history_messages = st.session_state.conversation_history[history_thread_id]
+            first_question = next(
+                (
+                    message["content"]
+                    for message in history_messages
+                    if message["role"] == "user"
+                ),
+                "New conversation",
+            )
+            label = st.session_state.conversation_names.get(history_thread_id) or first_question[:30]
+            with st.expander(label or "New conversation"):
+                if history_thread_id != st.session_state.thread_id and st.button(
+                    "Open", key=f"open-{history_thread_id}", use_container_width=True
+                ):
+                    st.session_state.conversation_history[st.session_state.thread_id] = list(
+                        st.session_state.messages
+                    )
+                    st.session_state.thread_id = history_thread_id
+                    st.session_state.messages = list(history_messages)
+                    st.query_params["conversation"] = history_thread_id
+                    save_conversations(st.session_state.conversation_history)
+                    st.rerun()
+
+                new_name = st.text_input(
+                    "Conversation name",
+                    value=st.session_state.conversation_names.get(history_thread_id, ""),
+                    key=f"name-{history_thread_id}",
+                )
+                if st.button("Save name", key=f"save-name-{history_thread_id}", use_container_width=True):
+                    if new_name.strip():
+                        st.session_state.conversation_names[history_thread_id] = new_name.strip()
+                    else:
+                        st.session_state.conversation_names.pop(history_thread_id, None)
+                    save_conversation_names(st.session_state.conversation_names)
+                    st.rerun()
+
+                if st.button("Delete", key=f"delete-{history_thread_id}", use_container_width=True):
+                    st.session_state.conversation_history.pop(history_thread_id, None)
+                    st.session_state.conversation_names.pop(history_thread_id, None)
+                    st.session_state.hydrated_threads.discard(history_thread_id)
+                    if history_thread_id == st.session_state.thread_id:
+                        st.session_state.thread_id = str(uuid.uuid4())
+                        st.session_state.messages = []
+                        st.session_state.conversation_history[st.session_state.thread_id] = []
+                        st.session_state.hydrated_threads.add(st.session_state.thread_id)
+                        st.query_params["conversation"] = st.session_state.thread_id
+                    save_conversations(st.session_state.conversation_history)
+                    save_conversation_names(st.session_state.conversation_names)
+                    st.rerun()
 
 st.title("Local RAG")
 st.caption(
@@ -119,6 +282,7 @@ st.caption(
 
 
 def submit_question(question):
+    previous_messages = list(st.session_state.messages)
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.write(question)
@@ -126,7 +290,16 @@ def submit_question(question):
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
             try:
-                answer, sources = ask(st.session_state.thread_id, question)
+                answer, sources = ask(
+                    st.session_state.thread_id,
+                    question,
+                    history=(
+                        previous_messages
+                        if st.session_state.thread_id
+                        not in st.session_state.hydrated_threads
+                        else None
+                    ),
+                )
             except Exception as error:
                 answer, sources = f"I couldn't answer that: {error}", []
                 st.error(answer)
@@ -138,11 +311,28 @@ def submit_question(question):
                         "retry_question": question,
                     }
                 )
+                st.session_state.conversation_updated[st.session_state.thread_id] = datetime.now(
+                    timezone.utc
+                ).isoformat()
+                st.session_state.conversation_history[st.session_state.thread_id] = list(
+                    st.session_state.messages
+                )
+                save_conversations(st.session_state.conversation_history)
+                save_conversation_updated(st.session_state.conversation_updated)
                 return
+        st.session_state.hydrated_threads.add(st.session_state.thread_id)
         st.write(answer)
         render_sources(sources)
 
     st.session_state.messages.append({"role": "assistant", "content": answer, "sources": sources})
+    st.session_state.conversation_updated[st.session_state.thread_id] = datetime.now(
+        timezone.utc
+    ).isoformat()
+    st.session_state.conversation_history[st.session_state.thread_id] = list(
+        st.session_state.messages
+    )
+    save_conversations(st.session_state.conversation_history)
+    save_conversation_updated(st.session_state.conversation_updated)
 
 for message_index, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):

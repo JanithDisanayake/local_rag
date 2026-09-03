@@ -82,12 +82,18 @@ def _extract_text(content):
     return "\n".join(parts).strip()
 
 
-def ask(thread_id: str, question: str):
+def ask(thread_id: str, question: str, history=None):
     """Ask a question within a given conversation thread. Returns (answer, sources)."""
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    messages = []
+    for message in history or []:
+        message_type = AIMessage if message["role"] == "assistant" else HumanMessage
+        messages.append(message_type(content=message["content"]))
+    messages.append(HumanMessage(content=question))
 
     result = graph.invoke(
-        {"messages": [HumanMessage(content=question)]},
+        {"messages": messages},
         config={"configurable": {"thread_id": thread_id}},
     )
     answer = _extract_text(result["messages"][-1].content)
