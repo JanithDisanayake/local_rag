@@ -23,6 +23,51 @@ from graph import ask
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
+st.markdown(
+    """
+    <style>
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] {
+        border: 1px solid rgba(128, 128, 128, 0.25);
+        border-radius: 6px;
+        padding: 0.15rem 0.25rem;
+        margin-bottom: 0.35rem;
+    }
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] button {
+        border-color: transparent;
+        background: transparent;
+    }
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
+    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
+    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 120ms ease-in-out;
+    }
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
+    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
+    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
+    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+        opacity: 1;
+        pointer-events: auto;
+    }
+    div[role="dialog"] {
+        top: 50% !important;
+        left: 50% !important;
+        right: auto !important;
+        bottom: auto !important;
+        transform: translate(-50%, -50%) !important;
+        margin: 0 !important;
+    }
+    div[data-testid="stModal"] {
+        background: rgba(0, 0, 0, 0.18) !important;
+        backdrop-filter: blur(1px) !important;
+        -webkit-backdrop-filter: blur(1px) !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def render_sources(sources):
@@ -179,6 +224,83 @@ elif st.session_state.thread_id not in st.session_state.conversation_history:
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "editing_thread_id" not in st.session_state:
+    st.session_state.editing_thread_id = None
+if "deleting_thread_id" not in st.session_state:
+    st.session_state.deleting_thread_id = None
+
+
+def open_conversation(thread_id):
+    st.session_state.conversation_history[st.session_state.thread_id] = list(
+        st.session_state.messages
+    )
+    st.session_state.thread_id = thread_id
+    st.session_state.messages = list(
+        st.session_state.conversation_history[thread_id]
+    )
+    st.query_params["conversation"] = thread_id
+    save_conversations(st.session_state.conversation_history)
+    st.rerun()
+
+
+def delete_conversation(thread_id):
+    st.session_state.conversation_history.pop(thread_id, None)
+    st.session_state.conversation_names.pop(thread_id, None)
+    st.session_state.conversation_updated.pop(thread_id, None)
+    st.session_state.hydrated_threads.discard(thread_id)
+    if thread_id == st.session_state.thread_id:
+        st.session_state.thread_id = str(uuid.uuid4())
+        st.session_state.messages = []
+        st.session_state.conversation_history[st.session_state.thread_id] = []
+        st.session_state.hydrated_threads.add(st.session_state.thread_id)
+        st.session_state.conversation_updated[st.session_state.thread_id] = datetime.now(
+            timezone.utc
+        ).isoformat()
+        st.query_params["conversation"] = st.session_state.thread_id
+    save_conversations(st.session_state.conversation_history)
+    save_conversation_names(st.session_state.conversation_names)
+    save_conversation_updated(st.session_state.conversation_updated)
+    st.session_state.editing_thread_id = None
+    st.session_state.deleting_thread_id = None
+    st.rerun()
+
+
+@st.dialog("Rename conversation")
+def rename_conversation_dialog(thread_id):
+    new_name = st.text_input(
+        "Conversation name",
+        value=st.session_state.conversation_names.get(thread_id, ""),
+        key=f"dialog-name-{thread_id}",
+    )
+    st.caption("Save this new conversation name?")
+    confirm_column, cancel_column = st.columns(2)
+    with confirm_column:
+        if st.button("Save", type="primary", use_container_width=True):
+            if new_name.strip():
+                st.session_state.conversation_names[thread_id] = new_name.strip()
+            else:
+                st.session_state.conversation_names.pop(thread_id, None)
+            save_conversation_names(st.session_state.conversation_names)
+            st.session_state.editing_thread_id = None
+            st.rerun()
+    with cancel_column:
+        if st.button("Cancel", use_container_width=True):
+            st.session_state.editing_thread_id = None
+            st.rerun()
+
+
+@st.dialog("Delete conversation")
+def delete_conversation_dialog(thread_id):
+    st.warning("Delete this conversation permanently?")
+    confirm_column, cancel_column = st.columns(2)
+    with confirm_column:
+        if st.button("Delete", type="primary", use_container_width=True):
+            delete_conversation(thread_id)
+    with cancel_column:
+        if st.button("Cancel", use_container_width=True):
+            st.session_state.deleting_thread_id = None
+            st.rerun()
+
 
 with st.sidebar:
     if st.button("New conversation", use_container_width=True):
@@ -234,45 +356,42 @@ with st.sidebar:
                 "New conversation",
             )
             label = st.session_state.conversation_names.get(history_thread_id) or first_question[:30]
-            with st.expander(label or "New conversation"):
-                if history_thread_id != st.session_state.thread_id and st.button(
-                    "Open", key=f"open-{history_thread_id}", use_container_width=True
-                ):
-                    st.session_state.conversation_history[st.session_state.thread_id] = list(
-                        st.session_state.messages
-                    )
-                    st.session_state.thread_id = history_thread_id
-                    st.session_state.messages = list(history_messages)
-                    st.query_params["conversation"] = history_thread_id
-                    save_conversations(st.session_state.conversation_history)
-                    st.rerun()
+            with st.container(key=f"conversation-row-{history_thread_id}"):
+                conversation_column, edit_column, delete_column = st.columns([0.72, 0.14, 0.14])
+                with conversation_column:
+                    if st.button(
+                        label or "New conversation",
+                        key=f"conversation-{history_thread_id}",
+                        use_container_width=True,
+                        disabled=history_thread_id == st.session_state.thread_id,
+                    ):
+                        open_conversation(history_thread_id)
+                with edit_column:
+                    if st.button(
+                        "",
+                        icon=":material/edit:",
+                        help="Edit conversation name",
+                        key=f"edit-{history_thread_id}",
+                    ):
+                        st.session_state.editing_thread_id = history_thread_id
+                        st.session_state.deleting_thread_id = None
+                        st.rerun()
+                with delete_column:
+                    if st.button(
+                        "",
+                        icon=":material/delete:",
+                        help="Delete conversation",
+                        key=f"delete-{history_thread_id}",
+                    ):
+                        st.session_state.deleting_thread_id = history_thread_id
+                        st.session_state.editing_thread_id = None
+                        st.rerun()
 
-                new_name = st.text_input(
-                    "Conversation name",
-                    value=st.session_state.conversation_names.get(history_thread_id, ""),
-                    key=f"name-{history_thread_id}",
-                )
-                if st.button("Save name", key=f"save-name-{history_thread_id}", use_container_width=True):
-                    if new_name.strip():
-                        st.session_state.conversation_names[history_thread_id] = new_name.strip()
-                    else:
-                        st.session_state.conversation_names.pop(history_thread_id, None)
-                    save_conversation_names(st.session_state.conversation_names)
-                    st.rerun()
 
-                if st.button("Delete", key=f"delete-{history_thread_id}", use_container_width=True):
-                    st.session_state.conversation_history.pop(history_thread_id, None)
-                    st.session_state.conversation_names.pop(history_thread_id, None)
-                    st.session_state.hydrated_threads.discard(history_thread_id)
-                    if history_thread_id == st.session_state.thread_id:
-                        st.session_state.thread_id = str(uuid.uuid4())
-                        st.session_state.messages = []
-                        st.session_state.conversation_history[st.session_state.thread_id] = []
-                        st.session_state.hydrated_threads.add(st.session_state.thread_id)
-                        st.query_params["conversation"] = st.session_state.thread_id
-                    save_conversations(st.session_state.conversation_history)
-                    save_conversation_names(st.session_state.conversation_names)
-                    st.rerun()
+if st.session_state.editing_thread_id:
+    rename_conversation_dialog(st.session_state.editing_thread_id)
+elif st.session_state.deleting_thread_id:
+    delete_conversation_dialog(st.session_state.deleting_thread_id)
 
 st.title("Local RAG")
 st.caption(
