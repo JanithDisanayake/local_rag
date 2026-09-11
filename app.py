@@ -51,18 +51,24 @@ st.markdown(
         opacity: 1;
         pointer-events: auto;
     }
-    div[role="dialog"] {
-        top: 50% !important;
-        left: 50% !important;
-        right: auto !important;
-        bottom: auto !important;
-        transform: translate(-50%, -50%) !important;
-        margin: 0 !important;
-    }
     div[data-testid="stModal"] {
-        background: rgba(0, 0, 0, 0.18) !important;
-        backdrop-filter: blur(1px) !important;
-        -webkit-backdrop-filter: blur(1px) !important;
+        background: transparent !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        pointer-events: none !important;
+    }
+    div[role="dialog"] {
+        position: fixed !important;
+        top: 1rem !important;
+        left: auto !important;
+        right: 1rem !important;
+        transform: none !important;
+        width: min(28rem, calc(100vw - 3rem)) !important;
+        margin: 0 !important;
+        pointer-events: auto !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stSidebarContent"] {
+        overflow: hidden !important;
     }
     </style>
     """,
@@ -130,10 +136,25 @@ def save_conversation_updated(updated):
     os.replace(temporary_path, config.CONVERSATION_UPDATED_PATH)
 
 
+@st.dialog("S3 Vectors")
+def show_sync_result(command, succeeded, output, error_message=""):
+    if succeeded:
+        st.success(f"{command.title()} complete")
+    else:
+        st.error(f"{command.title()} failed: {error_message}")
+    if output:
+        st.code(output)
+
+
 def run_sync_command(command):
     """Run a sync command with the same settings used by the CLI."""
     if not config.S3_VECTOR_BUCKET or not config.S3_VECTOR_INDEX:
-        st.sidebar.error("Set S3_VECTOR_BUCKET and S3_VECTOR_INDEX in .env first.")
+        show_sync_result(
+            command,
+            False,
+            "",
+            "Set S3_VECTOR_BUCKET and S3_VECTOR_INDEX in .env first.",
+        )
         return
 
     args = SimpleNamespace(
@@ -156,30 +177,12 @@ def run_sync_command(command):
         with contextlib.redirect_stdout(output):
             command_function(args)
     except (Exception, SystemExit) as error:
-        st.sidebar.error(f"{command.title()} failed: {error}")
+        show_sync_result(command, False, output.getvalue(), str(error))
     else:
-        st.sidebar.success(f"{command.title()} complete")
-    finally:
-        if output.getvalue():
-            st.sidebar.code(output.getvalue())
+        show_sync_result(command, True, output.getvalue())
 
 
-with st.sidebar:
-    st.header("S3 Vectors")
-    st.caption(f"{config.S3_VECTOR_BUCKET or 'Bucket not configured'}")
-    st.caption(f"Index: {config.S3_VECTOR_INDEX or 'not configured'}")
-    st.caption(f"Local: {config.COLLECTION_NAME}")
-
-    if st.button("Setup", use_container_width=True):
-        run_sync_command("setup")
-    if st.button("Status", use_container_width=True):
-        run_sync_command("status")
-    if st.button("Backup", use_container_width=True):
-        run_sync_command("backup")
-    if st.button("Restore", use_container_width=True):
-        run_sync_command("restore")
-
-    refresh_requested = st.button("Refresh index", use_container_width=True)
+refresh_requested = st.session_state.pop("refresh_index_requested", False)
 
 
 def ensure_index(refresh=False):
@@ -191,13 +194,6 @@ def ensure_index(refresh=False):
 
 
 index_status = ensure_index(refresh_requested)
-with st.sidebar:
-    st.divider()
-    st.subheader("Index status")
-    st.metric("Files", index_status["file_count"])
-    st.metric("Chunks", index_status["chunk_count"])
-    last_refresh = index_status["last_refresh"] or "Never"
-    st.caption(f"Last refresh: {last_refresh.replace('T', ' ')[:19]}")
 
 if "conversation_history" not in st.session_state:
     st.session_state.conversation_history = load_conversations()
@@ -334,58 +330,115 @@ with st.sidebar:
 
     if st.session_state.conversation_history:
         st.subheader("Conversation history")
-        conversation_ids = list(st.session_state.conversation_history)
-        conversation_ids = sorted(
-            enumerate(conversation_ids),
-            key=lambda item: (
-                bool(st.session_state.conversation_updated.get(item[1])),
-                st.session_state.conversation_updated.get(item[1], ""),
-                item[0],
-            ),
-            reverse=True,
-        )
-        conversation_ids = [item[1] for item in conversation_ids]
-        for history_thread_id in conversation_ids:
-            history_messages = st.session_state.conversation_history[history_thread_id]
-            first_question = next(
-                (
-                    message["content"]
-                    for message in history_messages
-                    if message["role"] == "user"
+        with st.container(height=420, border=False):
+            conversation_ids = list(st.session_state.conversation_history)
+            conversation_ids = sorted(
+                enumerate(conversation_ids),
+                key=lambda item: (
+                    bool(st.session_state.conversation_updated.get(item[1])),
+                    st.session_state.conversation_updated.get(item[1], ""),
+                    item[0],
                 ),
-                "New conversation",
+                reverse=True,
             )
-            label = st.session_state.conversation_names.get(history_thread_id) or first_question[:30]
-            with st.container(key=f"conversation-row-{history_thread_id}"):
-                conversation_column, edit_column, delete_column = st.columns([0.72, 0.14, 0.14])
-                with conversation_column:
-                    if st.button(
-                        label or "New conversation",
-                        key=f"conversation-{history_thread_id}",
-                        use_container_width=True,
-                        disabled=history_thread_id == st.session_state.thread_id,
-                    ):
-                        open_conversation(history_thread_id)
-                with edit_column:
-                    if st.button(
-                        "",
-                        icon=":material/edit:",
-                        help="Edit conversation name",
-                        key=f"edit-{history_thread_id}",
-                    ):
-                        st.session_state.editing_thread_id = history_thread_id
-                        st.session_state.deleting_thread_id = None
-                        st.rerun()
-                with delete_column:
-                    if st.button(
-                        "",
-                        icon=":material/delete:",
-                        help="Delete conversation",
-                        key=f"delete-{history_thread_id}",
-                    ):
-                        st.session_state.deleting_thread_id = history_thread_id
-                        st.session_state.editing_thread_id = None
-                        st.rerun()
+            conversation_ids = [item[1] for item in conversation_ids]
+            for history_thread_id in conversation_ids:
+                history_messages = st.session_state.conversation_history[history_thread_id]
+                first_question = next(
+                    (
+                        message["content"]
+                        for message in history_messages
+                        if message["role"] == "user"
+                    ),
+                    "New conversation",
+                )
+                label = st.session_state.conversation_names.get(history_thread_id) or first_question[:30]
+                with st.container(key=f"conversation-row-{history_thread_id}"):
+                    conversation_column, edit_column, delete_column = st.columns([0.72, 0.14, 0.14])
+                    with conversation_column:
+                        if st.button(
+                            label or "New conversation",
+                            key=f"conversation-{history_thread_id}",
+                            use_container_width=True,
+                            disabled=history_thread_id == st.session_state.thread_id,
+                        ):
+                            open_conversation(history_thread_id)
+                    with edit_column:
+                        if st.button(
+                            "",
+                            icon=":material/edit:",
+                            help="Edit conversation name",
+                            key=f"edit-{history_thread_id}",
+                        ):
+                            st.session_state.editing_thread_id = history_thread_id
+                            st.session_state.deleting_thread_id = None
+                            st.rerun()
+                    with delete_column:
+                        if st.button(
+                            "",
+                            icon=":material/delete:",
+                            help="Delete conversation",
+                            key=f"delete-{history_thread_id}",
+                        ):
+                            st.session_state.deleting_thread_id = history_thread_id
+                            st.session_state.editing_thread_id = None
+                            st.rerun()
+
+    with st.container(border=True):
+        st.subheader("Index Status")
+        status_columns = st.columns(2)
+        with status_columns[0]:
+            st.metric("Files", index_status["file_count"])
+        with status_columns[1]:
+            st.metric("Chunks", index_status["chunk_count"])
+
+        action_columns = st.columns(5)
+        with action_columns[0]:
+            if st.button(
+                "",
+                icon=":material/settings:",
+                help="Setup S3 Vectors",
+                key="s3-setup",
+                use_container_width=True,
+            ):
+                run_sync_command("setup")
+        with action_columns[1]:
+            if st.button(
+                "",
+                icon=":material/info:",
+                help="Show S3 Vector status",
+                key="s3-status",
+                use_container_width=True,
+            ):
+                run_sync_command("status")
+        with action_columns[2]:
+            if st.button(
+                "",
+                icon=":material/refresh:",
+                help="Refresh local index",
+                key="s3-refresh",
+                use_container_width=True,
+            ):
+                st.session_state.refresh_index_requested = True
+                st.rerun()
+        with action_columns[3]:
+            if st.button(
+                "",
+                icon=":material/cloud_upload:",
+                help="Backup to S3 Vectors",
+                key="s3-backup",
+                use_container_width=True,
+            ):
+                run_sync_command("backup")
+        with action_columns[4]:
+            if st.button(
+                "",
+                icon=":material/cloud_download:",
+                help="Restore from S3 Vectors",
+                key="s3-restore",
+                use_container_width=True,
+            ):
+                run_sync_command("restore")
 
 
 if st.session_state.editing_thread_id:
