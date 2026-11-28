@@ -22,8 +22,9 @@ class BedrockConfigurationError(RuntimeError):
 def _require_bedrock_token():
     if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
         raise BedrockConfigurationError(
-            "Bedrock API key is not configured. Copy .env.example to .env, "
-            "set AWS_BEARER_TOKEN_BEDROCK, and try again."
+            "Bedrock API key is not configured. Create a .env file in "
+            f"{config.DATA_DIR} containing AWS_BEARER_TOKEN_BEDROCK=<your key> "
+            "(see .env.example), then try again."
         )
 
 

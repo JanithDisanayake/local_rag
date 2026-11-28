@@ -24,6 +24,7 @@ EXCLUDE_FILES = {
     "config.py", "bedrock.py", "vectorstore.py", "graph.py", "indexer.py",
     "ingest.py", "chat.py", "app.py", "s3vectors_sync.py",
     "requirements.txt", "README.md",
+    "launcher.py",
 }
 
 

@@ -1,56 +1,110 @@
-# .local_rag
+# Local RAG
 
-A hidden, self-contained tool for chatting with the project it lives inside.
-Search happens locally (Chroma, stored right here in `.local_rag/chroma_db`);
-only embedding and answer generation go out to Bedrock. No subscription -
-pay per token, that's it.
+A portable, local-first tool for chatting with your own documents. Put files in
+the app's `documents/` folder, start the launcher, and the local index and
+conversation history are created in `data/`. The whole application folder can
+be moved after downloading.
 
 This is a source-available, bring-your-own-key tool. Your documents and
 Bedrock credentials stay on your machine unless you choose to use the optional
-cloud vector store. Bedrock still receives the text needed to create
-embeddings and generate answers, so review your data policy before indexing
-sensitive content.
+cloud vector store. The app reads files locally and does not grant Bedrock
+access to your directory. During indexing, each supported document chunk is
+sent to Bedrock for embeddings; retrieved chunks are sent again when
+generating an answer. Review your data policy before indexing sensitive
+content.
 
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
 project, recursively.
 
-## Files
+## Desktop app (Windows, macOS, Linux)
+
+Download the ZIP for your system from the GitHub release, extract it, and run
+it. Local RAG opens in its own window (a native webview via
+[pywebview](https://pywebview.flowrl.com/)) and runs the Streamlit server in
+the background. Closing the window stops the server. The **Local RAG** menu
+opens the documents folder, the data folder, or the app in your browser.
+
+Where your files live:
+
+| System | Documents to index | Index, conversations, `.env` |
+|---|---|---|
+| Windows / Linux | `LocalRAG/documents/` | `LocalRAG/data/` |
+| macOS | `~/Documents/LocalRAG/` | `~/Library/Application Support/LocalRAG/` |
+
+On Windows and Linux the folder is portable: move the whole `LocalRAG` folder
+and the index and history move with it. If that folder isn't writable (for
+example under `Program Files`), the app uses your user folders instead, like
+macOS. Set `LOCAL_RAG_DOCUMENTS_DIR` or `LOCAL_RAG_DATA_DIR` to override.
+
+Put your Bedrock key in a `.env` file in the data folder (copy
+`.env.example`, see step 3 below). The server log is `server.log` in the same
+folder.
+
+Platform notes:
+
+- **macOS:** the release build isn't signed, so the first time, right-click the
+  app and choose **Open**. The CI build is for Apple silicon.
+- **Windows:** uses Edge WebView2, which ships with Windows 10 and 11.
+- **Linux:** uses Qt WebEngine, bundled with the app. If no window can be
+  created, the app opens in your browser instead.
+
+## Source files
 
 - `config.py` — every setting, in one place (models, chunk size, paths)
 - `bedrock.py` — the only file that talks to AWS: `embed()` and `ask()`
 - `indexer.py` — reads project files, chunks them, stores them in Chroma
 - `ingest.py` — manually rebuild the index (run after editing project files)
 - `chat.py` — chat loop; builds the index automatically the first time
+- `app.py` — the Streamlit interface
+- `launcher.py` — desktop launcher: native window plus background server
+- `build.py` — packages the desktop app with PyInstaller
 - `.env.example` — template for your Bedrock API key; copy to `.env` and fill in
-- `.gitignore` — keeps `.env` and `chroma_db/` out of version control
+- `.gitignore` — keeps credentials and generated data out of version control
 
-## 1. Where this lives
+## 1. Running from source
 
-```
-your-project/
- ├── cv/
- ├── index.html
- └── .local_rag/
-      ├── config.py
-      ├── bedrock.py
-      ├── indexer.py
-      ├── ingest.py
-      ├── chat.py
-      └── requirements.txt
-```
-
-Everything here targets the folder *above* `.local_rag` automatically -
-that's your project root - and skips its own files, so it only ever indexes
-your real content (`cv/`, `index.html`, etc).
+By default the source checkout indexes `documents/` and stores its data in
+`data/`, both beside the code. Set `LOCAL_RAG_DOCUMENTS_DIR` to index another
+folder.
 
 ## 2. Setup
 
+macOS / Linux:
+
 ```bash
-cd .local_rag
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+Windows (PowerShell):
+
+```powershell
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Then start the desktop window, or use `--browser` to open it in your browser:
+
+```bash
+python launcher.py
+```
+
+### Building the desktop app
+
+```bash
+pip install -r requirements-dev.txt
+python build.py
+```
+
+This writes `dist/LocalRAG.app` on macOS or the portable `dist/LocalRAG/`
+folder on Windows and Linux, plus `dist/LocalRAG-<platform>.zip`. PyInstaller
+can't cross-compile, so build on each system you want to support.
+
+The GitHub Actions workflow in `.github/workflows/build-release.yml` runs the
+tests and builds all three on native runners. Run it manually, or push a tag
+such as `v1.0.0` to create a GitHub release with the three ZIP files.
 
 ## 3. AWS setup (one-time)
 
@@ -62,7 +116,7 @@ Runtime actions, nothing else in your account.
    Embeddings V2 and the Claude model you want to use.
 2. In the Bedrock console: **API keys** → generate a key (short-term,
    12 hours, is the safer choice; long-term is fine for personal exploration).
-3. Copy `.env.example` to `.env` inside `.local_rag/` and paste your key in:
+3. Copy `.env.example` to `.env` in the data folder (`data/` from source, see the table above for the app) and paste your key in:
    ```bash
    cp .env.example .env
    ```
@@ -104,7 +158,8 @@ python ingest.py
 
 Same file path always gets the same chunk ID, so this overwrites old chunks
 for changed files instead of duplicating them. To start completely fresh,
-delete `.local_rag/chroma_db` and run `chat.py` or `ingest.py` again.
+delete `data/chroma_db` and run `chat.py` or `ingest.py` again. In the portable
+app, refresh the index from the sidebar after changing files in `documents/`.
 
 ## Tuning
 
