@@ -151,6 +151,13 @@ def _row(collection, doc_id, document, metadata, embedding):
     )
 
 
+def as_floats(vector):
+    """A pgvector value (Vector, numpy array or list) as a plain list of floats."""
+    if hasattr(vector, "to_list"):
+        return [float(x) for x in vector.to_list()]
+    return [float(x) for x in vector]
+
+
 def _int(value):
     try:
         return None if value is None else int(value)
@@ -267,7 +274,7 @@ def cmd_restore(args):
             ids=[r[0] for r in batch],
             documents=[r[1] for r in batch],
             metadatas=[r[2] or {} for r in batch],
-            embeddings=[list(map(float, r[3])) for r in batch],
+            embeddings=[as_floats(r[3]) for r in batch],
         )
     print(f"Restored {len(rows)} chunk(s) into {args.collection}.")
 

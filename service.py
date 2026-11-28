@@ -81,6 +81,11 @@ def pg():
 
 @app.on_event("startup")
 def prepare_database():
+    """Create the table if needed, and refill an empty Chroma from the hosted copy.
+
+    Hosts like Roar wipe the app's disk on every redeploy; the database is the
+    lasting copy, so a fresh Chroma is restored from it.
+    """
     if not config.DATABASE_URL:
         return
     import pgvector_sync
@@ -88,7 +93,22 @@ def prepare_database():
     try:
         with pg() as conn:
             pgvector_sync.setup(conn)
-    except Exception as error:  # the service still runs; ingest will report the error
+            store = chroma()
+            if store._collection.count() == 0:
+                rows = conn.execute(
+                    f"SELECT id, content, metadata, embedding FROM {pgvector_sync.TABLE} WHERE collection = %s",
+                    (collection_name(),),
+                ).fetchall()
+                for start in range(0, len(rows), pgvector_sync.BATCH_SIZE):
+                    batch = rows[start:start + pgvector_sync.BATCH_SIZE]
+                    store._collection.upsert(
+                        ids=[r[0] for r in batch], documents=[r[1] for r in batch],
+                        metadatas=[r[2] or {} for r in batch],
+                        embeddings=[pgvector_sync.as_floats(r[3]) for r in batch],
+                    )
+                if rows:
+                    log.info("restored %d chunk(s) into Chroma from the database", len(rows))
+    except Exception as error:  # the service still runs; /health and ingest report the error
         log.error("pgvector setup failed: %s", error)
 
 
@@ -266,8 +286,19 @@ def _remove_everywhere(store, tenant, version_id):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "search": "pgvector" if config.DATABASE_URL else "chroma",
-            "embedding": config.KAVI_EMBEDDING}
+    """Liveness, where searches read from, and whether the hosted database answers."""
+    body = {"ok": True, "search": "pgvector" if config.DATABASE_URL else "chroma",
+            "embedding": config.KAVI_EMBEDDING, "database": "not configured"}
+    if config.DATABASE_URL:
+        import pgvector_sync
+
+        try:
+            with pg() as conn:
+                count = conn.execute(f"SELECT count(*) FROM {pgvector_sync.TABLE}").fetchone()[0]
+            body.update(database="reachable", chunks=count)
+        except Exception as error:  # report, don't leak the URL
+            body.update(ok=False, database="unreachable", error=type(error).__name__)
+    return body
 
 
 @app.post("/ingest", status_code=202, dependencies=[Depends(require_key)])

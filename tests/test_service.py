@@ -233,6 +233,25 @@ class PgvectorTests(ServiceTestCase):
         self.assertEqual(self.rows("version_id = '1'"), [])
         self.assertEqual(self.store.get(where={"version_id": "1"})["ids"], [])
 
+    def test_health_reports_the_database(self):
+        self.ingest("esoft", 1, LONG)
+        body = self.client.get("/health").json()
+        self.assertEqual(body["database"], "reachable")
+        self.assertGreater(body["chunks"], 0)
+        with patch.object(config, "DATABASE_URL", "postgresql://nobody@127.0.0.1:1/none"):
+            body = self.client.get("/health").json()
+        self.assertEqual((body["ok"], body["database"]), (False, "unreachable"))
+        self.assertNotIn("nobody", str(body))
+
+    def test_startup_restores_an_empty_chroma_from_the_database(self):
+        self.ingest("esoft", 1, LONG)
+        ids = self.store.get()["ids"]
+        self.store.delete(ids=ids)
+        self.assertEqual(self.store._collection.count(), 0)
+        service.prepare_database()
+        self.assertEqual(sorted(self.store.get()["ids"]), sorted(ids))
+        self.assertTrue(self.search("esoft", [1], "photosynthesis").json()["chunks"])
+
     def test_backup_is_incremental_and_removes_stale_rows(self):
         self.ingest("esoft", 1, LONG)
         with self.sync.connect(os.environ["TEST_DATABASE_URL"]) as conn:
