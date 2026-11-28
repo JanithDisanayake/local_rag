@@ -62,37 +62,48 @@ class LauncherTests(unittest.TestCase):
 
             self.assertEqual(launcher.app_script_path(app_dir), app_path)
 
-    def test_storage_dirs_are_portable_beside_a_writable_folder(self):
+    def test_bundled_app_indexes_its_parent_folder(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ, {}, clear=True
-        ):
-            data_dir, documents_dir = launcher.storage_dirs(Path(directory))
+        ), patch.object(sys, "frozen", True, create=True):
+            folder = Path(directory)
+            data_dir, documents_dir = launcher.storage_dirs(folder / "LocalRAG")
 
-            self.assertEqual(data_dir, Path(directory) / "data")
-            self.assertEqual(documents_dir, Path(directory) / "documents")
+            self.assertEqual(documents_dir, folder)
+            self.assertEqual(data_dir, folder / ".localrag")
 
-    def test_storage_dirs_use_user_folders_for_macos_bundle(self):
+    def test_macos_bundle_indexes_folder_holding_the_app(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ, {}, clear=True
-        ), patch("platformdirs.user_data_dir", return_value="/users/me/appdata"), patch(
-            "platformdirs.user_documents_dir", return_value="/users/me/docs"
-        ):
-            data_dir, documents_dir = launcher.storage_dirs(
-                Path(directory) / "LocalRAG.app"
-            )
+        ), patch.object(sys, "frozen", True, create=True):
+            folder = Path(directory)
+            data_dir, documents_dir = launcher.storage_dirs(folder / "LocalRAG.app")
 
-            self.assertEqual(data_dir, Path("/users/me/appdata"))
-            self.assertEqual(documents_dir, Path("/users/me/docs") / "LocalRAG")
+            self.assertEqual(documents_dir, folder)
+            self.assertEqual(data_dir, folder / ".localrag")
 
-    def test_storage_dirs_fall_back_when_folder_is_read_only(self):
+    def test_source_checkout_keeps_data_in_its_own_folder(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ, {}, clear=True
-        ), patch.object(launcher, "is_writable", return_value=False), patch(
-            "platformdirs.user_data_dir", return_value="/users/me/appdata"
-        ), patch("platformdirs.user_documents_dir", return_value="/users/me/docs"):
-            data_dir, _ = launcher.storage_dirs(Path(directory))
+        ), patch.object(sys, "frozen", False, create=True):
+            checkout = Path(directory) / ".local_rag"
+            data_dir, documents_dir = launcher.storage_dirs(checkout)
 
-            self.assertEqual(data_dir, Path("/users/me/appdata"))
+            self.assertEqual(documents_dir, Path(directory))
+            self.assertEqual(data_dir, checkout / "data")
+
+    def test_read_only_folder_keeps_data_in_user_folder(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {}, clear=True
+        ), patch.object(sys, "frozen", True, create=True), patch.object(
+            launcher, "is_writable", return_value=False
+        ), patch("platformdirs.user_data_dir", return_value="/users/me/appdata"):
+            folder = Path(directory) / "Reports"
+            data_dir, documents_dir = launcher.storage_dirs(folder / "LocalRAG")
+
+            self.assertEqual(documents_dir, folder)
+            self.assertEqual(data_dir.parent, Path("/users/me/appdata"))
+            self.assertTrue(data_dir.name.startswith("Reports-"))
 
     def test_storage_dirs_respect_environment_overrides(self):
         overrides = {
@@ -103,9 +114,15 @@ class LauncherTests(unittest.TestCase):
             os.environ, overrides, clear=True
         ):
             self.assertEqual(
-                launcher.storage_dirs(Path(directory)),
+                launcher.storage_dirs(Path(directory) / "LocalRAG"),
                 (Path("/custom/data"), Path("/custom/docs")),
             )
+
+    def test_detects_macos_app_translocation(self):
+        self.assertTrue(launcher.is_translocated(
+            Path("/private/var/folders/x/AppTranslocation/ABC/d/LocalRAG.app")
+        ))
+        self.assertFalse(launcher.is_translocated(Path("/Users/me/Reports/LocalRAG.app")))
 
     def test_server_command_reruns_bundled_executable(self):
         with patch.object(sys, "frozen", True, create=True), patch.object(

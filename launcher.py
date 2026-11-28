@@ -81,24 +81,46 @@ def is_writable(directory):
         return False
 
 
+DATA_FOLDER_NAME = ".localrag"
+
+
+def is_translocated(app_dir):
+    """True when macOS runs a downloaded app from a random read-only copy.
+
+    Gatekeeper does this for a quarantined app opened where it was unzipped;
+    the folder around that copy is not the user's folder.
+    """
+    return "/AppTranslocation/" in str(app_dir)
+
+
 def storage_dirs(app_dir=None):
     """Return ``(data_dir, documents_dir)``.
 
-    Portable mode keeps ``data/`` and ``documents/`` beside the app, so the
-    whole folder can be moved. It is used from source and for the Windows and
-    Linux folders, as long as that folder is writable. A macOS ``.app`` (whose
-    bundle must not be written to) and read-only installs use the OS's usual
-    per-user locations instead. ``LOCAL_RAG_DATA_DIR`` and
+    The documents are the folder the app was placed in: the folder holding
+    ``LocalRAG/`` (Windows, Linux) or ``LocalRAG.app`` (macOS), or holding the
+    source checkout. Each such folder gets its own database in a hidden
+    ``.localrag/`` folder inside it, so moving the folder keeps its index. A
+    source checkout keeps its database in its own ``data/`` folder instead.
+    If the folder isn't writable, the database goes to the user's app-data
+    folder, one per indexed folder. ``LOCAL_RAG_DATA_DIR`` and
     ``LOCAL_RAG_DOCUMENTS_DIR`` override either choice.
     """
     app_dir = Path(app_dir or application_dir())
-    if not is_macos_bundle(app_dir) and is_writable(app_dir / "data"):
-        data_dir, documents_dir = app_dir / "data", app_dir / "documents"
+    documents_dir = app_dir.parent
+    if not is_frozen():
+        data_dir = app_dir / "data"
     else:
+        data_dir = documents_dir / DATA_FOLDER_NAME
+    if not is_writable(data_dir):
+        import hashlib
+
         import platformdirs
 
-        data_dir = Path(platformdirs.user_data_dir(APP_NAME, appauthor=False))
-        documents_dir = Path(platformdirs.user_documents_dir()) / APP_NAME
+        folder_id = hashlib.sha256(str(documents_dir).encode("utf-8")).hexdigest()[:12]
+        data_dir = (
+            Path(platformdirs.user_data_dir(APP_NAME, appauthor=False))
+            / f"{documents_dir.name or 'root'}-{folder_id}"
+        )
 
     data_dir = Path(os.environ.get("LOCAL_RAG_DATA_DIR") or data_dir)
     documents_dir = Path(os.environ.get("LOCAL_RAG_DOCUMENTS_DIR") or documents_dir)
@@ -224,6 +246,28 @@ code{{word-break:break-all}}</style></head><body>
 <p><code>{log}</code></p></body></html>"""
 
 
+TRANSLOCATED_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:2rem;font:15px -apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
+</style></head><body>
+<h2>Move Local RAG into the folder you want to chat with</h2>
+<p>Local RAG reads the documents in the folder it is in. macOS is running it
+from a temporary read-only copy, so it can't see that folder.</p>
+<p>Quit, then in Finder drag <b>LocalRAG.app</b> into your documents folder
+and open it from there.</p></body></html>"""
+
+
+def show_message(html):
+    """Show a one-off message window (used before any server starts)."""
+    try:
+        import webview
+    except ImportError:
+        print("Move LocalRAG.app into the folder to index and open it from there.",
+              file=sys.stderr)
+        return
+    webview.create_window(WINDOW_TITLE, html=html, width=640, height=360)
+    webview.start()
+
+
 def run_window(url, process, data_dir, documents_dir, log_path):
     try:
         import webview
@@ -245,7 +289,7 @@ def run_window(url, process, data_dir, documents_dir, log_path):
         Menu(
             "Local RAG",
             [
-                MenuAction("Open documents folder", lambda: open_folder(documents_dir)),
+                MenuAction("Open indexed folder", lambda: open_folder(documents_dir)),
                 MenuAction("Open data folder", lambda: open_folder(data_dir)),
                 MenuAction("Open in browser", lambda: webbrowser.open(url)),
             ],
@@ -275,9 +319,14 @@ def main(argv=None):
     if argv[:1] == [SERVER_FLAG]:
         return run_server(int(argv[1]))
 
-    data_dir, documents_dir = storage_dirs()
+    app_dir = application_dir()
+    if is_translocated(app_dir):
+        return show_message(TRANSLOCATED_HTML)
+
+    data_dir, documents_dir = storage_dirs(app_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     documents_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["LOCAL_RAG_APP_DIR"] = str(app_dir)
     os.environ["LOCAL_RAG_DATA_DIR"] = str(data_dir)
     os.environ["LOCAL_RAG_DOCUMENTS_DIR"] = str(documents_dir)
 

@@ -27,6 +27,33 @@ EXCLUDE_FILES = {
     "launcher.py",
 }
 
+# File types read_file() understands (also what the app's uploader accepts).
+SUPPORTED_EXTENSIONS = (".txt", ".md", ".html", ".htm", ".pdf", ".docx")
+
+
+def _skipped_dirs():
+    """Absolute paths of the app itself and its data, never indexed."""
+    return {os.path.realpath(config.APP_DIR), os.path.realpath(config.DATA_DIR)}
+
+
+def save_upload(name, content):
+    """Save an uploaded file into the indexed folder without overwriting.
+
+    Returns the path written. A name already taken gets " (2)", " (3)", ...
+    """
+    base, ext = os.path.splitext(os.path.basename(name))
+    if ext.lower() not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported file type: {name}")
+    os.makedirs(config.PROJECT_DIR, exist_ok=True)
+    path = os.path.join(config.PROJECT_DIR, base + ext)
+    number = 2
+    while os.path.exists(path):
+        path = os.path.join(config.PROJECT_DIR, f"{base} ({number}){ext}")
+        number += 1
+    with open(path, "xb") as file:
+        file.write(content)
+    return path
+
 
 def read_file(path):
     """Return the plain text of one file, or None if the type isn't supported."""
@@ -102,8 +129,15 @@ def get_index_status(vectorstore):
 def build_index(vectorstore):
     """Incrementally reconcile project files with the vector store."""
     project_files = {}
+    skipped = _skipped_dirs()
     for root, dirs, filenames in os.walk(config.PROJECT_DIR):
-        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not d.startswith(".")]
+        dirs[:] = [
+            d for d in dirs
+            if d not in EXCLUDE_DIRS
+            and not d.startswith(".")
+            and not d.endswith(".app")
+            and os.path.realpath(os.path.join(root, d)) not in skipped
+        ]
 
         for filename in filenames:
             if filename in EXCLUDE_FILES or filename.startswith("."):

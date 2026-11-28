@@ -1,9 +1,8 @@
 # Local RAG
 
-A portable, local-first tool for chatting with your own documents. Put files in
-the app's `documents/` folder, start the launcher, and the local index and
-conversation history are created in `data/`. The whole application folder can
-be moved after downloading.
+A local-first tool for chatting with a folder of documents. Put the app inside
+any folder and open it: it indexes the documents in that folder (and its
+subfolders) into a local Chroma database, then answers questions about them.
 
 This is a source-available, bring-your-own-key tool. Your documents and
 Bedrock credentials stay on your machine unless you choose to use the optional
@@ -18,32 +17,46 @@ project, recursively.
 
 ## Desktop app (Windows, macOS, Linux)
 
-Download the ZIP for your system from the GitHub release, extract it, and run
-it. Local RAG opens in its own window (a native webview via
-[pywebview](https://pywebview.flowrl.com/)) and runs the Streamlit server in
-the background. Closing the window stops the server. The **Local RAG** menu
-opens the documents folder, the data folder, or the app in your browser.
+1. Download the ZIP for your system from the GitHub release and extract it.
+2. Move the app into the folder you want to chat with:
+   - Windows / Linux: move the whole `LocalRAG` folder there.
+   - macOS: drag `LocalRAG.app` there **in Finder** (see the macOS note below).
+3. Open it (`LocalRAG.exe`, `LocalRAG`, or `LocalRAG.app`). The first time,
+   it asks for your Bedrock API key (see step 3 below for getting one). The
+   key is saved for your user account, so other folders don't ask again.
+4. It indexes the folder's documents and opens the chat in its own window.
 
-Where your files live:
+```
+Reports/                  <- the folder being indexed
+ ├── LocalRAG/            <- the app (Windows/Linux), or LocalRAG.app (macOS)
+ ├── .localrag/           <- created automatically: Chroma index, chat history
+ ├── q3-summary.pdf
+ └── notes/plan.docx
+```
 
-| System | Documents to index | Index, conversations, `.env` |
-|---|---|---|
-| Windows / Linux | `LocalRAG/documents/` | `LocalRAG/data/` |
-| macOS | `~/Documents/LocalRAG/` | `~/Library/Application Support/LocalRAG/` |
+Each folder gets its own index in a hidden `.localrag/` folder, so a copy of
+the app in another folder has its own documents and history, and moving the
+folder keeps its index. The app's own files and `.localrag/` are never
+indexed. If the folder isn't writable, the index is kept in your user's
+app-data folder instead.
 
-On Windows and Linux the folder is portable: move the whole `LocalRAG` folder
-and the index and history move with it. If that folder isn't writable (for
-example under `Program Files`), the app uses your user folders instead, like
-macOS. Set `LOCAL_RAG_DOCUMENTS_DIR` or `LOCAL_RAG_DATA_DIR` to override.
+**Adding documents later:** drop files into the folder and click refresh
+(the ⟳ button) in the sidebar, or use **Add documents** in the sidebar to
+upload files: they are copied into the folder (never overwriting an existing
+file) and indexed straight away. Refreshing only re-embeds new or changed
+files, and removes files that were deleted.
 
-Put your Bedrock key in a `.env` file in the data folder (copy
-`.env.example`, see step 3 below). The server log is `server.log` in the same
-folder.
+The window's **Local RAG** menu opens the indexed folder, the data folder, or
+the chat in your browser. The server log is `.localrag/server.log`. Set
+`LOCAL_RAG_DOCUMENTS_DIR` or `LOCAL_RAG_DATA_DIR` to override either location.
 
 Platform notes:
 
 - **macOS:** the release build isn't signed, so the first time, right-click the
-  app and choose **Open**. The CI build is for Apple silicon.
+  app and choose **Open**. Move it with Finder before opening it: a downloaded
+  app opened where it was unzipped runs from a temporary copy (App
+  Translocation) and can't see its folder; Local RAG tells you if that
+  happens. The CI build is for Apple silicon.
 - **Windows:** uses Edge WebView2, which ships with Windows 10 and 11.
 - **Linux:** uses Qt WebEngine, bundled with the app. If no window can be
   created, the app opens in your browser instead.
@@ -63,9 +76,9 @@ Platform notes:
 
 ## 1. Running from source
 
-By default the source checkout indexes `documents/` and stores its data in
-`data/`, both beside the code. Set `LOCAL_RAG_DOCUMENTS_DIR` to index another
-folder.
+Like the app, a source checkout indexes the folder it sits in, so clone it as
+a hidden `.local_rag/` folder inside the folder to index. Its own data goes
+in `.local_rag/data/`. Set `LOCAL_RAG_DOCUMENTS_DIR` to index another folder.
 
 ## 2. Setup
 
@@ -116,7 +129,8 @@ Runtime actions, nothing else in your account.
    Embeddings V2 and the Claude model you want to use.
 2. In the Bedrock console: **API keys** → generate a key (short-term,
    12 hours, is the safer choice; long-term is fine for personal exploration).
-3. Copy `.env.example` to `.env` in the data folder (`data/` from source, see the table above for the app) and paste your key in:
+3. The desktop app asks for the key on first start. From source you can
+   also copy `.env.example` to `.env` in the checkout and paste your key in:
    ```bash
    cp .env.example .env
    ```
@@ -158,8 +172,9 @@ python ingest.py
 
 Same file path always gets the same chunk ID, so this overwrites old chunks
 for changed files instead of duplicating them. To start completely fresh,
-delete `data/chroma_db` and run `chat.py` or `ingest.py` again. In the portable
-app, refresh the index from the sidebar after changing files in `documents/`.
+delete the `chroma_db` folder inside the data folder (`.localrag/` for the
+app, `data/` from source) and refresh again. In the app, use the sidebar's
+refresh button after changing files in the folder.
 
 ## Tuning
 

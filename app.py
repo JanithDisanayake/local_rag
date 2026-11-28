@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -17,9 +18,7 @@ from types import SimpleNamespace
 import streamlit as st
 
 import config
-from indexer import build_index, get_index_status
-from vectorstore import vectorstore
-from graph import ask
+from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
@@ -74,6 +73,63 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def save_user_settings(api_key, region):
+    """Save the Bedrock key for this computer's user, readable only by them."""
+    os.makedirs(os.path.dirname(config.USER_ENV_PATH), exist_ok=True)
+    lines = [f"AWS_BEARER_TOKEN_BEDROCK={api_key}\n", f"AWS_REGION={region}\n"]
+    with open(config.USER_ENV_PATH, "w", encoding="utf-8") as file:
+        file.writelines(lines)
+    try:
+        os.chmod(config.USER_ENV_PATH, 0o600)
+    except OSError:
+        pass  # Windows ignores POSIX modes; the file is in the user's profile
+    os.environ["AWS_BEARER_TOKEN_BEDROCK"] = api_key
+    os.environ["AWS_REGION"] = region
+
+
+def bedrock_key_form(problem=None):
+    """Ask for the Bedrock key, save it, and restart the script; never returns."""
+    st.title("Local RAG")
+    if problem:
+        st.error(problem)
+    st.write(
+        "Local RAG answers questions about the documents in "
+        f"`{config.PROJECT_DIR}` using Amazon Bedrock. "
+        "Enter your Bedrock API key to start. It is saved for your user "
+        "account on this computer, so you only enter it once."
+    )
+    with st.form("bedrock-key"):
+        api_key = st.text_input("Bedrock API key", type="password")
+        region = st.text_input("AWS region", value=os.environ.get("AWS_REGION", config.AWS_REGION))
+        if st.form_submit_button("Save and build index", type="primary"):
+            if api_key.strip() and region.strip():
+                save_user_settings(api_key.strip(), region.strip())
+                # The Bedrock clients read the key when they are created:
+                # drop them so the next run builds new ones with this key.
+                for module in ("graph", "vectorstore", "bedrock"):
+                    sys.modules.pop(module, None)
+                st.rerun()
+            st.error("Enter both the API key and the region.")
+    st.stop()
+
+
+def is_rejected_key(error):
+    code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
+    return code in {
+        "AccessDeniedException",
+        "UnrecognizedClientException",
+        "ExpiredTokenException",
+        "InvalidSignatureException",
+    }
+
+
+if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
+    bedrock_key_form()
+
+from vectorstore import vectorstore  # noqa: E402 - needs the key (see above)
+from graph import ask  # noqa: E402
 
 
 def render_sources(sources):
@@ -193,7 +249,12 @@ def ensure_index(refresh=False):
     return get_index_status(vectorstore)
 
 
-index_status = ensure_index(refresh_requested)
+try:
+    index_status = ensure_index(refresh_requested)
+except Exception as error:  # botocore ClientError; imported lazily by boto3
+    if not is_rejected_key(error):
+        raise
+    bedrock_key_form(f"Bedrock rejected the API key: {error}")
 
 if "conversation_history" not in st.session_state:
     st.session_state.conversation_history = load_conversations()
@@ -392,6 +453,25 @@ with st.sidebar:
         with status_columns[1]:
             st.metric("Chunks", index_status["chunk_count"])
 
+        with st.form("add-documents", clear_on_submit=True, border=False):
+            uploads = st.file_uploader(
+                "Add documents",
+                type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
+                accept_multiple_files=True,
+                help=f"Files are copied into {config.PROJECT_DIR} and indexed.",
+            )
+            if st.form_submit_button("Add and index", use_container_width=True):
+                if uploads:
+                    saved = [
+                        os.path.basename(save_upload(upload.name, upload.getvalue()))
+                        for upload in uploads
+                    ]
+                    st.session_state.uploaded_files = saved
+                    st.session_state.refresh_index_requested = True
+                    st.rerun()
+        if st.session_state.get("uploaded_files"):
+            st.success("Added: " + ", ".join(st.session_state.pop("uploaded_files")))
+
         action_columns = st.columns(5)
         with action_columns[0]:
             if st.button(
@@ -448,7 +528,7 @@ elif st.session_state.deleting_thread_id:
 
 st.title("Local RAG")
 st.caption(
-    f"Scoped to this project's files - {index_status['file_count']} files, "
+    f"Scoped to {config.PROJECT_DIR} - {index_status['file_count']} files, "
     f"{index_status['chunk_count']} chunks indexed"
 )
 

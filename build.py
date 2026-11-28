@@ -5,12 +5,13 @@ workflow does that on Windows, macOS and Linux runners).
 
 Output:
   macOS          dist/LocalRAG.app          -> dist/LocalRAG-macos.zip
-  Windows/Linux  dist/LocalRAG/ (portable)  -> dist/LocalRAG-<os>.zip
+  Windows/Linux  dist/LocalRAG/             -> dist/LocalRAG-<os>.zip
+
+Put the built app inside any folder: it indexes that folder's documents.
 """
 
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -107,13 +108,6 @@ def main():
         built = bundle
     else:
         built = output_dir / APP_NAME
-        for runtime_dir in ("documents", "data"):
-            path = built / runtime_dir
-            if path.exists():
-                shutil.rmtree(path)
-            path.mkdir(parents=True)
-            (path / ".gitkeep").touch()
-        shutil.copy2(ROOT / ".env.example", built / "data" / ".env.example")
         zip_folder(built, archive_path)
 
     print(f"Built app: {built}")
