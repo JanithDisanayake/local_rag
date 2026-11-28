@@ -7,6 +7,7 @@ Used by both ingest.py (manual re-index) and chat.py/app.py
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pypdf import PdfReader
 import docx
@@ -23,6 +24,7 @@ EXCLUDE_DIRS = {"chroma_db", "venv", ".venv", "__pycache__", "node_modules"}
 EXCLUDE_FILES = {
     "config.py", "providers.py", "vectorstore.py", "graph.py", "indexer.py",
     "ingest.py", "chat.py", "app.py", "s3vectors_sync.py",
+    "pgvector_sync.py", "service.py",
     "requirements.txt", "README.md",
     "launcher.py",
 }
@@ -201,3 +203,136 @@ def build_index(vectorstore):
     with open(config.INDEX_STATUS_PATH, "w", encoding="utf-8") as file:
         json.dump(status, file, indent=2)
     return status
+
+# --- Kavi service mode: page-aware, tenant-tagged documents ------------------
+#
+# The desktop app indexes a folder; the Kavi service indexes one uploaded
+# document version at a time for one organization (tenant). These helpers keep
+# page numbers and chapter headings with every chunk so answers can cite
+# "Title · v3 · p. 12", and tag every chunk with tenant + version id so search
+# can be restricted to what a teacher is allowed to read.
+
+# "Chapter 3", "UNIT 2: Fractions", "Lesson 4 - Plants", "Module 1"
+_HEADING = re.compile(
+    r"^\s*((?:chapter|unit|lesson|module|section)\s+[0-9ivxlc]+\b[^\n]{0,80})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def read_pages(path):
+    """Return ``[(page_number, text), ...]`` for one file.
+
+    PDFs keep their real page numbers; other types are a single page 1.
+    Returns None for unsupported types (same rule as read_file).
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        reader = PdfReader(path)
+        return [(number, page.extract_text() or "") for number, page in enumerate(reader.pages, start=1)]
+    text = read_file(path)
+    return None if text is None else [(1, text)]
+
+
+def detect_heading(text):
+    """The last chapter/unit/lesson heading in ``text``, or None."""
+    found = _HEADING.findall(text or "")
+    return " ".join(found[-1].split()) if found else None
+
+
+def _clean(text):
+    return re.sub(r"\n\s*\n\s*\n+", "\n\n", text).strip()
+
+
+def looks_scanned(pages, min_chars_per_page):
+    """True when the text layer is too thin to be real text (a scanned file)."""
+    if not pages:
+        return True
+    total = sum(len((text or "").strip()) for _, text in pages)
+    return total / len(pages) < min_chars_per_page
+
+
+def chunk_pages(pages, size=None, overlap=None):
+    """Split pages into chunks that remember their page and chapter.
+
+    Each chunk is ``{"text", "page", "chapter"}``. A chunk never spans two
+    chapters: a new heading starts a new chunk. Within a chapter, text flows
+    across page breaks and the chunk keeps the page it starts on.
+    """
+    size = size or config.CHUNK_SIZE
+    overlap = config.CHUNK_OVERLAP if overlap is None else overlap
+    chunks, chapter = [], None
+    buffer, buffer_page = "", None
+
+    def flush():
+        nonlocal buffer, buffer_page
+        start = 0
+        while start < len(buffer):
+            piece = _clean(buffer[start:start + size])
+            if piece:
+                chunks.append({"text": piece, "page": buffer_page, "chapter": chapter})
+            if start + size >= len(buffer):
+                break
+            start += size - overlap
+        buffer, buffer_page = "", None
+
+    for page_number, text in pages:
+        # Split the page at headings so each heading opens a fresh chunk.
+        parts = _HEADING.split(text or "")
+        # parts = [before, heading1, after1, heading2, after2, ...]
+        for index, part in enumerate(parts):
+            if index % 2 == 1:  # a heading
+                flush()
+                chapter = " ".join(part.split())
+                part = part + "\n"
+            if not part.strip():
+                continue
+            if buffer_page is None:
+                buffer_page = page_number
+            buffer += part if not buffer else "\n" + part
+            # Emit full-size chunks as they fill, keeping the overlap.
+            while len(buffer) >= size + overlap:
+                piece = _clean(buffer[:size])
+                if piece:
+                    chunks.append({"text": piece, "page": buffer_page, "chapter": chapter})
+                buffer = buffer[size - overlap:]
+                buffer_page = page_number
+    flush()
+    return chunks
+
+
+def version_chunk_id(tenant, version_id, index):
+    return f"{tenant}:{version_id}:{index}"
+
+
+def index_document(vectorstore, chunks, metadata):
+    """Replace one document version's chunks in the vector store.
+
+    ``metadata`` must include ``tenant`` and ``version_id``; it is copied onto
+    every chunk with the chunk's page/chapter. Returns the ids written.
+    """
+    tenant, version_id = metadata["tenant"], metadata["version_id"]
+    if not tenant or version_id in (None, ""):
+        raise ValueError("tenant and version_id are required")
+    delete_document(vectorstore, tenant, version_id)
+    base = {k: v for k, v in metadata.items() if v is not None and v != ""}
+    ids, documents = [], []
+    for index, item in enumerate(chunks):
+        meta = dict(base, chunk_index=index)
+        if item.get("page") is not None:
+            meta["page"] = item["page"]
+        if item.get("chapter"):
+            meta["chapter"] = item["chapter"]
+        ids.append(version_chunk_id(tenant, version_id, index))
+        documents.append(Document(page_content=item["text"], metadata=meta))
+    if documents:
+        vectorstore.add_documents(documents, ids=ids)
+    return ids
+
+
+def delete_document(vectorstore, tenant, version_id):
+    """Remove every chunk of one tenant's document version. Returns the ids removed."""
+    existing = vectorstore.get(where={"$and": [{"tenant": tenant}, {"version_id": version_id}]})
+    ids = existing.get("ids", [])
+    if ids:
+        vectorstore.delete(ids=ids)
+    return ids

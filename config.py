@@ -46,3 +46,19 @@ CONVERSATION_UPDATED_PATH = os.path.join(CHROMA_DIR, "conversation_updated.json"
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
 TOP_K = 5
+
+# --- Kavi service mode (service.py) ---
+# One shared key for every caller (the Kavi portal and Rumi send it as
+# `x-api-key`; the service sends it back on callbacks). Unset = every request
+# is refused.
+KAVI_SERVICE_KEY = os.environ.get("KAVI_SERVICE_KEY", "")
+# The portal's address. Document downloads and status callbacks may only go
+# here, so a request cannot make the service fetch or post anywhere else.
+KAVI_ADMIN_URL = os.environ.get("KAVI_ADMIN_URL", "").rstrip("/")
+# Hosted Postgres + pgvector copy of the index (a Roar AI app database). When
+# set, chunks are mirrored there after indexing and searches read from it.
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+SERVICE_PORT = int(os.environ.get("PORT", os.environ.get("SERVICE_PORT", "8600")))
+KAVI_EMBEDDING = os.environ.get("KAVI_EMBEDDING", "roar:text-embedding-3-small")
+MIN_CHARS_PER_PAGE = int(os.environ.get("MIN_CHARS_PER_PAGE", "50"))
+MAX_DOWNLOAD_BYTES = int(os.environ.get("MAX_DOWNLOAD_BYTES", str(25 * 1024 * 1024)))

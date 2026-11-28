@@ -32,6 +32,7 @@ HIDDEN_IMPORTS = [
     "indexer",
     "ingest",
     "s3vectors_sync",
+    "pgvector_sync",
     "vectorstore",
 ]
 
@@ -39,6 +40,9 @@ HIDDEN_IMPORTS = [
 # web assets) and need everything collected, not just what imports reference.
 COLLECT_ALL = [
     "streamlit",
+    "psycopg",
+    "psycopg_binary",
+    "pgvector",
     "chromadb",
     "langchain_chroma",
     "langchain_aws",

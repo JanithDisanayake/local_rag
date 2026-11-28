@@ -302,6 +302,43 @@ def run_sync_command(command):
         show_sync_result(command, True, output.getvalue())
 
 
+@st.dialog("Roar database")
+def show_pg_sync_result(command, succeeded, output, error_message=""):
+    if succeeded:
+        st.success(f"{command.title()} complete")
+    else:
+        st.error(f"{command.title()} failed: {error_message}")
+    if output:
+        st.code(output)
+
+
+def run_pg_sync_command(command):
+    """Mirror the index to the hosted Postgres + pgvector database (DATABASE_URL)."""
+    import pgvector_sync
+
+    args = SimpleNamespace(
+        database_url=config.DATABASE_URL,
+        chroma_path=config.CHROMA_DIR,
+        collection=providers.collection_name(providers.load_settings().embedding),
+        dimensions=pgvector_sync.DEFAULT_DIMENSIONS,
+        full=False,
+    )
+    output = io.StringIO()
+    command_function = {
+        "setup": pgvector_sync.cmd_setup,
+        "status": pgvector_sync.cmd_status,
+        "backup": pgvector_sync.cmd_backup,
+        "restore": pgvector_sync.cmd_restore,
+    }[command]
+    try:
+        with contextlib.redirect_stdout(output):
+            command_function(args)
+    except (Exception, SystemExit) as error:
+        show_pg_sync_result(command, False, output.getvalue(), str(error))
+    else:
+        show_pg_sync_result(command, True, output.getvalue())
+
+
 refresh_requested = st.session_state.pop("refresh_index_requested", False)
 
 
@@ -584,6 +621,24 @@ with st.sidebar:
                     "", icon=icon, help=label, key=f"s3-{command}", use_container_width=True
                 ):
                     run_sync_command(command)
+
+    if config.DATABASE_URL:
+        with st.expander("Cloud backup (Roar database)", icon=":material/database:"):
+            pg_columns = st.columns(4)
+            for column, (command, icon, label) in zip(
+                pg_columns,
+                (
+                    ("setup", ":material/settings:", "Set up the Roar database"),
+                    ("status", ":material/info:", "Show Roar database status"),
+                    ("backup", ":material/cloud_upload:", "Back up to the Roar database"),
+                    ("restore", ":material/cloud_download:", "Restore from the Roar database"),
+                ),
+            ):
+                with column:
+                    if st.button(
+                        "", icon=icon, help=label, key=f"pg-{command}", use_container_width=True
+                    ):
+                        run_pg_sync_command(command)
 
 if st.session_state.editing_thread_id:
     rename_conversation_dialog(st.session_state.editing_thread_id)

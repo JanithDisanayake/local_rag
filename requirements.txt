@@ -15,3 +15,8 @@ pywebview==6.2.1 ; sys_platform != "linux"
 pywebview[qt]==6.2.1 ; sys_platform == "linux"
 anthropic==2.14.0
 openai==3.60.0
+fastapi==0.165.0
+uvicorn==0.55.0
+psycopg[binary]==3.3.9
+pgvector==0.5.1
+httpx==0.29.0

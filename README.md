@@ -101,6 +101,8 @@ Fable models use Anthropic's server-side refusal fallback.
 - `app.py` — the Streamlit interface
 - `launcher.py` — desktop launcher: native window plus background server
 - `build.py` — packages the desktop app with PyInstaller
+- `pgvector_sync.py` — mirror the Chroma index to a hosted Postgres + pgvector database (e.g. a Roar AI database)
+- `service.py` — Kavi service mode: the index as a multi-tenant HTTP service
 - `.env.example` — template for your Bedrock API key; copy to `.env` and fill in
 - `.gitignore` — keeps credentials and generated data out of version control
 
@@ -220,6 +222,60 @@ Everything adjustable lives in `config.py`:
 To exclude more files or folders (e.g. build output, `.git`), add them to
 `EXCLUDE_DIRS` / `EXCLUDE_FILES` at the top of `indexer.py`.
 
+## Kavi service mode
+
+`service.py` runs Local RAG as an HTTP service for the Kavi platform: many
+organizations ("tenants") share one index, and every search is restricted to
+one tenant and to the document versions the caller names, so one
+organization's content never answers another's users. The desktop app is
+unchanged.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /ingest` | Index one document version in the background, then POST the result to `callback` |
+| `POST /remove` | Delete one document version from Chroma and the hosted database |
+| `POST /search` | Nearest chunks for `query`, limited to `tenant` + `versionIds`, at or above `threshold` |
+| `GET /health` | Liveness, and whether searches read Chroma or pgvector |
+
+Every request needs the header `x-api-key: $KAVI_SERVICE_KEY` (unset key =
+every request refused). `/ingest` body:
+
+```json
+{ "tenant": "esoft", "resourceId": 4, "versionId": 9, "version": 2, "title": "Grade 5 Science",
+  "type": "pdf", "contentUrl": "https://portal/api/rumi/versions/9/content", "url": null,
+  "metadata": { "programme": "...", "subject": "...", "level": "...", "language": "en" },
+  "callback": "https://portal/api/rumi/versions/status" }
+```
+
+The service downloads `contentUrl` (with the same key) or the public web page
+`url`, reads it page by page, keeps chapter/unit headings, flags documents with
+almost no text as `NeedsOCR`, chunks and embeds it, and calls back with
+`{tenant, versionId, status: Processed|Failed|NeedsOCR, chunks, pages, chapters, preview, error}`.
+`contentUrl` and `callback` must be on `KAVI_ADMIN_URL`; web pages must
+resolve to public addresses.
+
+Chunks are stored in Chroma (as the desktop app does) and, when
+`DATABASE_URL` is set, mirrored to Postgres + pgvector; searches then read the
+hosted copy. `/search` returns
+`{chunks: [{content, title, version, versionId, page, chapter, score}]}` with a
+cosine `score` between 0 and 1.
+
+Settings (environment): `KAVI_SERVICE_KEY`, `KAVI_ADMIN_URL`, `DATABASE_URL`,
+`ROAR_API_KEY`, `ROAR_BASE_URL`, `KAVI_EMBEDDING` (default
+`roar:text-embedding-3-small`), `LOCAL_RAG_DATA_DIR`, `PORT`,
+`MIN_CHARS_PER_PAGE`, `MAX_DOWNLOAD_BYTES`.
+
+```bash
+uvicorn service:app --port 8600          # or: python service.py
+python pgvector_sync.py setup            # once per database (the service also runs it at startup)
+python pgvector_sync.py status
+```
+
+**On Roar AI:** deploy this repository (the `Procfile` starts the service),
+add a database to the app, check that `CREATE EXTENSION vector` succeeds
+there, and set the variables above. Roar injects `DATABASE_URL` into the app
+and never shows it, so run `pgvector_sync.py` inside the deployed app.
+
 ## Development
 
 Run the offline test suite from this directory:
@@ -228,7 +284,9 @@ Run the offline test suite from this directory:
 python -m unittest discover -s tests -v
 ```
 
-The tests do not call AWS or require a Bedrock key. Use `.env.example` as the
+The tests do not call AWS or require a Bedrock key. The pgvector tests run
+when `TEST_DATABASE_URL` points at a disposable database with pgvector
+available; otherwise they are skipped. Use `.env.example` as the
 template for local credentials, and never commit `.env`.
 
 ## Licensing and commercial use
