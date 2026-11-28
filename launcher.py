@@ -90,7 +90,7 @@ def is_translocated(app_dir):
     Gatekeeper does this for a quarantined app opened where it was unzipped;
     the folder around that copy is not the user's folder.
     """
-    return "/AppTranslocation/" in str(app_dir)
+    return "/AppTranslocation/" in Path(app_dir).as_posix()
 
 
 def storage_dirs(app_dir=None):
