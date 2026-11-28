@@ -160,6 +160,7 @@ def streamlit_options(port):
         "server.address": "127.0.0.1",
         "server.fileWatcherType": "none",
         "browser.gatherUsageStats": False,
+        "client.toolbarMode": "viewer",  # hides Streamlit's Deploy button
         "global.developmentMode": False,
     }
 

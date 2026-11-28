@@ -68,9 +68,6 @@ st.markdown(
         margin: 0 !important;
         pointer-events: auto !important;
     }
-    section[data-testid="stSidebar"] div[data-testid="stSidebarContent"] {
-        overflow: hidden !important;
-    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -430,14 +427,12 @@ def delete_conversation_dialog(thread_id):
 
 
 with st.sidebar:
-    active = providers.load_settings()
-    with st.expander(
-        f"AI provider: {providers.PROVIDERS[active.chat_provider].label} · "
-        f"{active.chat_model_or_default}"
+    if st.button(
+        "New conversation",
+        icon=":material/add:",
+        type="primary",
+        use_container_width=True,
     ):
-        provider_panel("sidebar")
-
-    if st.button("New conversation", use_container_width=True):
         st.session_state.conversation_history[st.session_state.thread_id] = list(
             st.session_state.messages
         )
@@ -466,9 +461,57 @@ with st.sidebar:
         st.session_state.pop("pending_question", None)
         st.rerun()
 
+    with st.container(border=True):
+        folder_name = os.path.basename(os.path.normpath(config.PROJECT_DIR)) or config.PROJECT_DIR
+        st.markdown(f":material/folder: **{folder_name}**", help=config.PROJECT_DIR)
+        count_column, refresh_column = st.columns([0.78, 0.22], vertical_alignment="center")
+        with count_column:
+            st.caption(
+                f"{index_status['file_count']} files · {index_status['chunk_count']} chunks indexed"
+            )
+        with refresh_column:
+            if st.button(
+                "",
+                icon=":material/refresh:",
+                help="Re-index the folder (picks up new, changed and deleted files)",
+                key="refresh-index",
+                use_container_width=True,
+            ):
+                st.session_state.refresh_index_requested = True
+                st.rerun()
+
+        with st.popover("Add documents", icon=":material/upload_file:", use_container_width=True):
+            with st.form("add-documents", clear_on_submit=True, border=False):
+                uploads = st.file_uploader(
+                    "Files are copied into the folder and indexed",
+                    type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
+                    accept_multiple_files=True,
+                )
+                if st.form_submit_button("Add and index", type="primary", use_container_width=True):
+                    if uploads:
+                        saved = [
+                            os.path.basename(save_upload(upload.name, upload.getvalue()))
+                            for upload in uploads
+                        ]
+                        st.session_state.uploaded_files = saved
+                        st.session_state.refresh_index_requested = True
+                        st.rerun()
+        if st.session_state.get("uploaded_files"):
+            st.success("Added: " + ", ".join(st.session_state.pop("uploaded_files")))
+
+    active = providers.load_settings()
+    with st.expander(
+        f"AI provider: {providers.PROVIDERS[active.chat_provider].label}",
+        icon=":material/smart_toy:",
+    ):
+        st.caption(f"Model: {active.chat_model_or_default}")
+        provider_panel("sidebar")
+
     if st.session_state.conversation_history:
-        st.subheader("Conversation history")
-        with st.container(height=420, border=False):
+        st.markdown("**Conversation history**")
+        # Scroll inside a fixed box only once the list gets long.
+        many = len(st.session_state.conversation_history) > 5
+        with st.container(height=320 if many else "content", border=False):
             conversation_ids = list(st.session_state.conversation_history)
             conversation_ids = sorted(
                 enumerate(conversation_ids),
@@ -522,81 +565,25 @@ with st.sidebar:
                             st.session_state.editing_thread_id = None
                             st.rerun()
 
-    with st.container(border=True):
-        st.subheader("Index Status")
-        status_columns = st.columns(2)
-        with status_columns[0]:
-            st.metric("Files", index_status["file_count"])
-        with status_columns[1]:
-            st.metric("Chunks", index_status["chunk_count"])
 
-        with st.form("add-documents", clear_on_submit=True, border=False):
-            uploads = st.file_uploader(
-                "Add documents",
-                type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
-                accept_multiple_files=True,
-                help=f"Files are copied into {config.PROJECT_DIR} and indexed.",
-            )
-            if st.form_submit_button("Add and index", use_container_width=True):
-                if uploads:
-                    saved = [
-                        os.path.basename(save_upload(upload.name, upload.getvalue()))
-                        for upload in uploads
-                    ]
-                    st.session_state.uploaded_files = saved
-                    st.session_state.refresh_index_requested = True
-                    st.rerun()
-        if st.session_state.get("uploaded_files"):
-            st.success("Added: " + ", ".join(st.session_state.pop("uploaded_files")))
 
-        action_columns = st.columns(5)
-        with action_columns[0]:
-            if st.button(
-                "",
-                icon=":material/settings:",
-                help="Setup S3 Vectors",
-                key="s3-setup",
-                use_container_width=True,
-            ):
-                run_sync_command("setup")
-        with action_columns[1]:
-            if st.button(
-                "",
-                icon=":material/info:",
-                help="Show S3 Vector status",
-                key="s3-status",
-                use_container_width=True,
-            ):
-                run_sync_command("status")
-        with action_columns[2]:
-            if st.button(
-                "",
-                icon=":material/refresh:",
-                help="Refresh local index",
-                key="s3-refresh",
-                use_container_width=True,
-            ):
-                st.session_state.refresh_index_requested = True
-                st.rerun()
-        with action_columns[3]:
-            if st.button(
-                "",
-                icon=":material/cloud_upload:",
-                help="Backup to S3 Vectors",
-                key="s3-backup",
-                use_container_width=True,
-            ):
-                run_sync_command("backup")
-        with action_columns[4]:
-            if st.button(
-                "",
-                icon=":material/cloud_download:",
-                help="Restore from S3 Vectors",
-                key="s3-restore",
-                use_container_width=True,
-            ):
-                run_sync_command("restore")
-
+    st.divider()
+    with st.expander("Cloud backup (S3 Vectors)", icon=":material/cloud:"):
+        sync_columns = st.columns(4)
+        for column, (command, icon, label) in zip(
+            sync_columns,
+            (
+                ("setup", ":material/settings:", "Set up S3 Vectors"),
+                ("status", ":material/info:", "Show S3 Vectors status"),
+                ("backup", ":material/cloud_upload:", "Back up to S3 Vectors"),
+                ("restore", ":material/cloud_download:", "Restore from S3 Vectors"),
+            ),
+        ):
+            with column:
+                if st.button(
+                    "", icon=icon, help=label, key=f"s3-{command}", use_container_width=True
+                ):
+                    run_sync_command(command)
 
 if st.session_state.editing_thread_id:
     rename_conversation_dialog(st.session_state.editing_thread_id)
