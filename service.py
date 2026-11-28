@@ -70,13 +70,11 @@ def collection_name():
     return providers.collection_name(config.KAVI_EMBEDDING)
 
 
-def pg():
-    """A pgvector connection, or None when no hosted database is configured."""
-    if not config.DATABASE_URL:
-        return None
-    import pgvector_sync
+def hosted():
+    """The hosted copy of the index (Rumi's database or a direct pgvector one), or None."""
+    import hosted_store
 
-    return pgvector_sync.connect(config.DATABASE_URL)
+    return hosted_store.get()
 
 
 @app.on_event("startup")
@@ -86,31 +84,33 @@ def prepare_database():
     Hosts like Roar wipe the app's disk on every redeploy; the database is the
     lasting copy, so a fresh Chroma is restored from it.
     """
-    if not config.DATABASE_URL:
+    store = hosted()
+    if store is None:
         return
-    import pgvector_sync
-
     try:
-        with pg() as conn:
-            pgvector_sync.setup(conn)
-            store = chroma()
-            if store._collection.count() == 0:
-                rows = conn.execute(
-                    f"SELECT id, content, metadata, embedding FROM {pgvector_sync.TABLE} WHERE collection = %s",
-                    (collection_name(),),
-                ).fetchall()
-                for start in range(0, len(rows), pgvector_sync.BATCH_SIZE):
-                    batch = rows[start:start + pgvector_sync.BATCH_SIZE]
-                    store._collection.upsert(
-                        ids=[r[0] for r in batch], documents=[r[1] for r in batch],
-                        metadatas=[r[2] or {} for r in batch],
-                        embeddings=[pgvector_sync.as_floats(r[3]) for r in batch],
-                    )
-                if rows:
-                    log.info("restored %d chunk(s) into Chroma from the database", len(rows))
+        store.setup()
+        chroma_store = chroma()
+        if chroma_store._collection.count() == 0:
+            restored, batch = 0, []
+            for row in store.rows(collection_name()):
+                batch.append(row)
+                if len(batch) == 200:
+                    restored += _refill(chroma_store, batch)
+                    batch = []
+            restored += _refill(chroma_store, batch)
+            if restored:
+                log.info("restored %d chunk(s) into Chroma from the %s store", restored, store.name)
     except Exception as error:  # the service still runs; /health and ingest report the error
-        log.error("pgvector setup failed: %s", error)
+        log.error("hosted store setup failed: %s", error)
 
+
+def _refill(chroma_store, rows):
+    if rows:
+        chroma_store._collection.upsert(
+            ids=[r[0] for r in rows], documents=[r[1] for r in rows],
+            metadatas=[r[2] for r in rows], embeddings=[r[3] for r in rows],
+        )
+    return len(rows)
 
 # --- Requests -----------------------------------------------------------------------
 
@@ -253,13 +253,10 @@ def process(req: IngestRequest):
             **req.metadata.model_dump(),
         }
         ids = indexer.index_document(store, chunks, metadata)
-        conn = pg()
-        if conn is not None:
-            import pgvector_sync
-
-            with conn:
-                pgvector_sync.delete_version(conn, tenant, version_id)
-                pgvector_sync.push_ids(conn, store._collection, ids)
+        remote = hosted()
+        if remote is not None:
+            remote.delete(tenant, version_id)
+            remote.push(store._collection, ids)
 
         chapters = list(dict.fromkeys(c["chapter"] for c in chunks if c.get("chapter")))
         preview = "\n\n".join(text for _, text in pages if text.strip())[:2000]
@@ -273,12 +270,9 @@ def process(req: IngestRequest):
 
 def _remove_everywhere(store, tenant, version_id):
     removed = len(indexer.delete_document(store, tenant, str(version_id)))
-    conn = pg()
-    if conn is not None:
-        import pgvector_sync
-
-        with conn:
-            removed = max(removed, pgvector_sync.delete_version(conn, tenant, version_id))
+    remote = hosted()
+    if remote is not None:
+        removed = max(removed, remote.delete(tenant, version_id))
     return removed
 
 
@@ -287,15 +281,12 @@ def _remove_everywhere(store, tenant, version_id):
 @app.get("/health")
 def health():
     """Liveness, where searches read from, and whether the hosted database answers."""
-    body = {"ok": True, "search": "pgvector" if config.DATABASE_URL else "chroma",
+    store = hosted()
+    body = {"ok": True, "search": store.name if store else "chroma",
             "embedding": config.KAVI_EMBEDDING, "database": "not configured"}
-    if config.DATABASE_URL:
-        import pgvector_sync
-
+    if store is not None:
         try:
-            with pg() as conn:
-                count = conn.execute(f"SELECT count(*) FROM {pgvector_sync.TABLE}").fetchone()[0]
-            body.update(database="reachable", chunks=count)
+            body.update(database="reachable", chunks=store.count())
         except Exception as error:  # report, don't leak the URL
             body.update(ok=False, database="unreachable", error=type(error).__name__)
     return body
@@ -328,12 +319,9 @@ def search(req: SearchRequest):
         return {"chunks": []}
     query = embeddings().embed_query(req.query)
 
-    conn = pg()
-    if conn is not None:
-        import pgvector_sync
-
-        with conn:
-            rows = pgvector_sync.search(conn, collection_name(), req.tenant, version_ids, query, req.topK)
+    store = hosted()
+    if store is not None:
+        rows = store.search(collection_name(), req.tenant, version_ids, query, req.topK)
         hits = [{"content": r["content"], "title": r["title"], "version": r["version"],
                  "versionId": r["version_id"], "page": r["page"], "chapter": r["chapter"],
                  "score": float(r["score"])} for r in rows]

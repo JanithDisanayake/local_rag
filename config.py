@@ -58,6 +58,9 @@ KAVI_ADMIN_URL = os.environ.get("KAVI_ADMIN_URL", "").rstrip("/")
 # Hosted Postgres + pgvector copy of the index (a Roar AI app database). When
 # set, chunks are mirrored there after indexing and searches read from it.
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
+# Or: Rumi's own database, through Rumi's key-protected store API, e.g.
+# https://<rumi-app>/api/kavi/store (used when DATABASE_URL is not set).
+RUMI_STORE_URL = os.environ.get("RUMI_STORE_URL", "").rstrip("/")
 SERVICE_PORT = int(os.environ.get("PORT", os.environ.get("SERVICE_PORT", "8600")))
 KAVI_EMBEDDING = os.environ.get("KAVI_EMBEDDING", "roar:text-embedding-3-small")
 MIN_CHARS_PER_PAGE = int(os.environ.get("MIN_CHARS_PER_PAGE", "50"))

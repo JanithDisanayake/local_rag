@@ -190,6 +190,119 @@ class ChunkPagesTests(unittest.TestCase):
         self.assertFalse(indexer.looks_scanned([(1, "x" * 80)], 50))
 
 
+class FakeRumiStore:
+    """In-memory stand-in for Rumi's /api/kavi/store API (same contract)."""
+
+    def __init__(self):
+        self.rows = {}
+        self.requests = []
+
+    def handler(self, request):
+        import json
+
+        import httpx
+
+        self.requests.append(request)
+        if request.headers.get("x-api-key") != KEY:
+            return httpx.Response(401, json={"error": "unauthorised"})
+        path = request.url.path.rsplit("/", 1)[-1]
+        body = json.loads(request.content or b"{}")
+        if path == "upsert":
+            for row in body["rows"]:
+                self.rows[row["id"]] = row
+            return httpx.Response(200, json={"written": len(body["rows"])})
+        if path == "delete":
+            gone = [i for i, r in self.rows.items()
+                    if r["metadata"].get("tenant") == body["tenant"] and str(r["metadata"].get("version_id")) == body["versionId"]]
+            for i in gone:
+                del self.rows[i]
+            return httpx.Response(200, json={"removed": len(gone)})
+        if path == "search":
+            q = body["embedding"]
+            hits = []
+            for r in self.rows.values():
+                m = r["metadata"]
+                if (r["collection"] == body["collection"] and m.get("tenant") == body["tenant"]
+                        and str(m.get("version_id")) in body["versionIds"]):
+                    score = sum(a * b for a, b in zip(q, r["embedding"]))
+                    hits.append({"id": r["id"], "content": r["content"], "title": m.get("title"),
+                                 "version": m.get("version"), "version_id": str(m.get("version_id")),
+                                 "page": m.get("page"), "chapter": m.get("chapter"), "score": score})
+            hits.sort(key=lambda h: -h["score"])
+            return httpx.Response(200, json={"rows": hits[:body["k"]]})
+        if path == "stats":
+            return httpx.Response(200, json={"chunks": len(self.rows)})
+        if path == "page":
+            off, lim = int(request.url.params["offset"]), int(request.url.params["limit"])
+            rows = [r for r in self.rows.values() if r["collection"] == request.url.params["collection"]]
+            return httpx.Response(200, json={"rows": [{"id": r["id"], "content": r["content"], "metadata": r["metadata"],
+                                                       "embedding": r["embedding"]} for r in rows[off:off + lim]]})
+        return httpx.Response(404)
+
+
+class RumiStoreTests(ServiceTestCase):
+    """The index kept in Rumi's database, through Rumi's store API."""
+
+    def setUp(self):
+        super().setUp()
+        import httpx
+
+        import hosted_store
+
+        self.rumi = FakeRumiStore()
+        for p in (patch.object(config, "RUMI_STORE_URL", "https://rumi.test/api/kavi/store"),
+                  patch.object(hosted_store.RumiStore, "transport", httpx.MockTransport(self.rumi.handler)),
+                  patch.object(service, "collection_name", lambda: "kavi_test")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_ingest_writes_to_rumi_and_search_reads_from_it(self):
+        self.ingest("esoft", 1, LONG, title="Biology")
+        self.assertTrue(self.rumi.rows)
+        self.assertTrue(all(r["metadata"]["tenant"] == "esoft" and len(r["embedding"]) == DIMS
+                            for r in self.rumi.rows.values()))
+        self.assertTrue(all(req.headers["x-api-key"] == KEY for req in self.rumi.requests))
+        self.store.delete(ids=self.store.get()["ids"])  # prove search no longer reads Chroma
+        chunks = self.search("esoft", [1], "photosynthesis glucose").json()["chunks"]
+        self.assertTrue(chunks)
+        self.assertEqual(chunks[0]["title"], "Biology")
+
+    def test_rumi_search_never_crosses_tenants_or_versions(self):
+        self.ingest("esoft", 1, LONG)
+        self.ingest("other-org", 2, LONG)
+        got = {c["versionId"] for c in self.search("esoft", [1, 2], "photosynthesis").json()["chunks"]}
+        self.assertEqual(got, {"1"})
+        self.assertEqual(self.search("other-org", [1], "photosynthesis").json()["chunks"], [])
+
+    def test_remove_deletes_in_rumi_and_health_counts(self):
+        self.ingest("esoft", 1, LONG)
+        health = self.client.get("/health").json()
+        self.assertEqual((health["search"], health["database"]), ("rumi", "reachable"))
+        self.client.post("/remove", headers={"x-api-key": KEY}, json={"tenant": "esoft", "versionId": 1})
+        self.assertEqual(self.rumi.rows, {})
+
+    def test_startup_refills_chroma_from_rumi(self):
+        self.ingest("esoft", 1, LONG)
+        ids = sorted(self.store.get()["ids"])
+        self.store.delete(ids=ids)
+        service.prepare_database()
+        self.assertEqual(sorted(self.store.get()["ids"]), ids)
+
+    def test_rumi_unreachable_is_reported(self):
+        import httpx
+
+        import hosted_store
+
+        def down(request):
+            raise httpx.ConnectError("refused")
+
+        with patch.object(hosted_store.RumiStore, "transport", httpx.MockTransport(down)):
+            body = self.client.get("/health").json()
+            self.ingest("esoft", 7, LONG)
+        self.assertEqual((body["ok"], body["database"]), (False, "unreachable"))
+        self.assertEqual(self.callbacks[-1]["status"], "Failed")
+
+
 @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "set TEST_DATABASE_URL to run pgvector tests")
 class PgvectorTests(ServiceTestCase):
     def setUp(self):

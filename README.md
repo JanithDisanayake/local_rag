@@ -260,7 +260,13 @@ hosted copy. `/search` returns
 `{chunks: [{content, title, version, versionId, page, chapter, score}]}` with a
 cosine `score` between 0 and 1.
 
-Settings (environment): `KAVI_SERVICE_KEY`, `KAVI_ADMIN_URL`, `DATABASE_URL`,
+When the database belongs to another app that alone holds its credentials (a Roar AI
+app database is injected into its own app only), set `RUMI_STORE_URL` instead of
+`DATABASE_URL`: the service then sends finished chunks to Rumi's key-protected
+`/api/kavi/store` API, and Rumi writes and searches them in its own database
+(`hosted_store.py` holds both backends).
+
+Settings (environment): `KAVI_SERVICE_KEY`, `KAVI_ADMIN_URL`, `DATABASE_URL` or `RUMI_STORE_URL`,
 `ROAR_API_KEY`, `ROAR_BASE_URL`, `KAVI_EMBEDDING` (default
 `roar:text-embedding-3-small`), `LOCAL_RAG_DATA_DIR`, `PORT`,
 `MIN_CHARS_PER_PAGE`, `MAX_DOWNLOAD_BYTES`.
