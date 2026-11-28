@@ -10,15 +10,15 @@ Usage: python chat.py
 import uuid
 
 from indexer import build_index
-from vectorstore import vectorstore
+from vectorstore import get_vectorstore
 from graph import ask
 
 
 def main():
-    if not vectorstore.get()["ids"]:
+    if not get_vectorstore().get()["ids"]:
         print("No index yet - building one from this project's files...\n")
-        build_index(vectorstore)
-        count = len(vectorstore.get()["ids"])
+        build_index(get_vectorstore())
+        count = len(get_vectorstore().get()["ids"])
         print(f"\nIndexed {count} chunks.\n")
 
     thread_id = str(uuid.uuid4())  # one conversation per run of this script

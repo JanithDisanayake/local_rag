@@ -10,14 +10,14 @@ conversation, and every answer is generated with that full history in view.
 
 from typing import Annotated, Sequence, TypedDict
 
-from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import MemorySaver
 
 import config
-from bedrock import llm
-from vectorstore import vectorstore
+import providers
+from vectorstore import get_vectorstore
 
 
 class RAGState(TypedDict):
@@ -29,7 +29,7 @@ class RAGState(TypedDict):
 def retrieve(state: RAGState):
     """Look up the latest question in the vector store."""
     question = state["messages"][-1].content
-    docs = vectorstore.similarity_search(question, k=config.TOP_K)
+    docs = get_vectorstore().similarity_search(question, k=config.TOP_K)
 
     if not docs:
         return {"context": "No relevant information found in this project.", "sources": []}
@@ -52,8 +52,12 @@ def generate(state: RAGState):
         "use it to understand follow-up questions.\n\n"
         f"Context:\n{state['context']}"
     ))
-    response = llm.invoke([system, *state["messages"]])
-    return {"messages": [response]}
+    turns = [
+        ("assistant" if message.type == "ai" else "user", _extract_text(message.content))
+        for message in state["messages"]
+    ]
+    answer = providers.ask_model(providers.load_settings(), system.content, turns)
+    return {"messages": [AIMessage(content=answer)]}
 
 
 _builder = StateGraph(RAGState)

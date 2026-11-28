@@ -1,0 +1,178 @@
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import config
+import providers
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        patcher = patch.multiple(
+            config,
+            SETTINGS_PATH=os.path.join(self.directory.name, "settings.json"),
+            USER_ENV_PATH=os.path.join(self.directory.name, ".env"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_defaults_to_roar_ai(self):
+        settings = providers.load_settings()
+
+        self.assertEqual(settings.chat_provider, "roar")
+        self.assertEqual(settings.embedding, "roar:text-embedding-3-small")
+
+    def test_settings_round_trip(self):
+        providers.save_settings(
+            providers.Settings("anthropic", "claude-sonnet-5-5", providers.LOCAL_EMBEDDING)
+        )
+        settings = providers.load_settings()
+
+        self.assertEqual(
+            (settings.chat_provider, settings.chat_model, settings.embedding),
+            ("anthropic", "claude-sonnet-5-5", "local"),
+        )
+
+    def test_claude_defaults_to_local_embeddings(self):
+        self.assertEqual(providers.default_embedding_for("anthropic"), "local")
+
+    def test_missing_credentials_cover_chat_and_embedding_providers(self):
+        settings = providers.Settings("anthropic", "claude-opus-5-5", "openai:text-embedding-3-small")
+        with patch.dict(os.environ, {}, clear=True):
+            missing = {c.env for c in providers.missing_credentials(settings)}
+
+        self.assertEqual(missing, {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"})
+
+    def test_local_embeddings_need_no_key(self):
+        settings = providers.Settings("anthropic", "claude-opus-5-5", "local")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}, clear=True):
+            self.assertEqual(providers.missing_credentials(settings), [])
+
+    def test_save_credentials_writes_private_user_file(self):
+        with patch.dict(os.environ, {}, clear=True):
+            providers.save_credentials({"ROAR_API_KEY": "secret", "ROAR_BASE_URL": "https://x"})
+            self.assertEqual(os.environ["ROAR_API_KEY"], "secret")
+
+        with open(config.USER_ENV_PATH, encoding="utf-8") as file:
+            content = file.read()
+        self.assertIn("ROAR_API_KEY=secret", content)
+        self.assertIn("ROAR_BASE_URL=https://x", content)
+        if os.name == "posix":
+            self.assertEqual(os.stat(config.USER_ENV_PATH).st_mode & 0o777, 0o600)
+
+
+class CollectionTests(unittest.TestCase):
+    def test_bedrock_titan_keeps_existing_collection(self):
+        self.assertEqual(
+            providers.collection_name(f"bedrock:{config.EMBED_MODEL_ID}"),
+            config.COLLECTION_NAME,
+        )
+
+    def test_each_embedding_model_gets_its_own_collection(self):
+        names = {providers.collection_name(value) for value in providers.embedding_choices()}
+
+        self.assertEqual(len(names), len(providers.embedding_choices()))
+
+
+class ChatTests(unittest.TestCase):
+    def test_roar_streams_through_openai_compatible_api(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=part))])
+            for part in ("Hello", " there")
+        ]
+        settings = providers.Settings("roar", "claude-opus-5-5", "local")
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            answer = providers.ask_model(settings, "system", [("user", "hi")])
+
+        self.assertEqual(answer, "Hello there")
+        kwargs = client.chat.completions.create.call_args.kwargs
+        self.assertTrue(kwargs["stream"])
+        self.assertEqual(kwargs["messages"][0], {"role": "system", "content": "system"})
+
+    def _claude_client(self, stop_reason="end_turn"):
+        response = SimpleNamespace(
+            stop_reason=stop_reason,
+            content=[SimpleNamespace(type="text", text="Answer")],
+        )
+        stream = MagicMock()
+        stream.__enter__.return_value.get_final_message.return_value = response
+        client = MagicMock()
+        client.beta.messages.stream.return_value = stream
+        client.messages.stream.return_value = stream
+        return client
+
+    def test_claude_opus_uses_refusal_fallbacks(self):
+        client = self._claude_client()
+        settings = providers.Settings("anthropic", "claude-opus-5-5", "local")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), patch.object(
+            providers, "_anthropic_client", return_value=client
+        ):
+            answer = providers.ask_model(settings, "system", [("user", "hi")])
+
+        self.assertEqual(answer, "Answer")
+        kwargs = client.beta.messages.stream.call_args.kwargs
+        self.assertEqual(kwargs["fallbacks"], "default")
+        self.assertEqual(kwargs["betas"], ["server-side-fallback-2026-07-01"])
+
+    def test_claude_haiku_streams_without_fallbacks(self):
+        client = self._claude_client()
+        settings = providers.Settings("anthropic", "claude-haiku-5-5", "local")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), patch.object(
+            providers, "_anthropic_client", return_value=client
+        ):
+            providers.ask_model(settings, "system", [("user", "hi")])
+
+        client.beta.messages.stream.assert_not_called()
+        client.messages.stream.assert_called_once()
+
+    def test_claude_refusal_returns_a_message(self):
+        client = self._claude_client(stop_reason="refusal")
+        settings = providers.Settings("anthropic", "claude-opus-5-5", "local")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), patch.object(
+            providers, "_anthropic_client", return_value=client
+        ):
+            answer = providers.ask_model(settings, "system", [("user", "hi")])
+
+        self.assertIn("declined", answer)
+
+    def test_missing_key_raises_configuration_error(self):
+        settings = providers.Settings("openai", "some-model", "local")
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(providers.ProviderConfigurationError):
+                providers.ask_model(settings, "system", [("user", "hi")])
+
+
+class EmbeddingTests(unittest.TestCase):
+    def test_openai_compatible_embeddings_batch_and_keep_order(self):
+        client = MagicMock()
+
+        def create(model, input):
+            return SimpleNamespace(data=[
+                SimpleNamespace(index=i, embedding=[float(len(text))])
+                for i, text in reversed(list(enumerate(input)))
+            ])
+
+        client.embeddings.create.side_effect = create
+        embeddings = providers.OpenAICompatibleEmbeddings("roar", "text-embedding-3-small")
+        embeddings.batch_size = 2
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            vectors = embeddings.embed_documents(["a", "bb", "ccc"])
+
+        self.assertEqual(vectors, [[1.0], [2.0], [3.0]])
+        self.assertEqual(client.embeddings.create.call_count, 2)
+
+    def test_rejected_key_detection(self):
+        class AuthenticationError(Exception):
+            pass
+
+        self.assertTrue(providers.is_rejected_key(AuthenticationError()))
+        self.assertFalse(providers.is_rejected_key(ValueError()))
+
+
+if __name__ == "__main__":
+    unittest.main()

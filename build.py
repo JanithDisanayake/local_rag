@@ -26,7 +26,7 @@ APP_NAME = "LocalRAG"
 HIDDEN_IMPORTS = [
     "app",
     "config",
-    "bedrock",
+    "providers",
     "chat",
     "graph",
     "indexer",

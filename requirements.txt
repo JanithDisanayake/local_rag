@@ -13,3 +13,5 @@ streamlit==1.60.0
 platformdirs==4.14.9
 pywebview==6.2.1 ; sys_platform != "linux"
 pywebview[qt]==6.2.1 ; sys_platform == "linux"
+anthropic==2.14.0
+openai==3.60.0

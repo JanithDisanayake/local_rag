@@ -21,7 +21,7 @@ EXCLUDE_DIRS = {"chroma_db", "venv", ".venv", "__pycache__", "node_modules"}
 
 # This tool's own files - never treated as project content
 EXCLUDE_FILES = {
-    "config.py", "bedrock.py", "vectorstore.py", "graph.py", "indexer.py",
+    "config.py", "providers.py", "vectorstore.py", "graph.py", "indexer.py",
     "ingest.py", "chat.py", "app.py", "s3vectors_sync.py",
     "requirements.txt", "README.md",
     "launcher.py",

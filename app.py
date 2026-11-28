@@ -10,7 +10,6 @@ import contextlib
 import io
 import json
 import os
-import sys
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -18,6 +17,9 @@ from types import SimpleNamespace
 import streamlit as st
 
 import config
+import providers
+from graph import ask
+from vectorstore import get_vectorstore
 from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
@@ -75,61 +77,126 @@ st.markdown(
 )
 
 
-def save_user_settings(api_key, region):
-    """Save the Bedrock key for this computer's user, readable only by them."""
-    os.makedirs(os.path.dirname(config.USER_ENV_PATH), exist_ok=True)
-    lines = [f"AWS_BEARER_TOKEN_BEDROCK={api_key}\n", f"AWS_REGION={region}\n"]
-    with open(config.USER_ENV_PATH, "w", encoding="utf-8") as file:
-        file.writelines(lines)
-    try:
-        os.chmod(config.USER_ENV_PATH, 0o600)
-    except OSError:
-        pass  # Windows ignores POSIX modes; the file is in the user's profile
-    os.environ["AWS_BEARER_TOKEN_BEDROCK"] = api_key
-    os.environ["AWS_REGION"] = region
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_chat_models(provider_id, credentials_fingerprint):
+    """Model list per provider; refetched when its credentials change."""
+    return providers.list_chat_models(provider_id)
 
 
-def bedrock_key_form(problem=None):
-    """Ask for the Bedrock key, save it, and restart the script; never returns."""
-    st.title("Local RAG")
+def credentials_fingerprint(provider_id):
+    return "|".join(
+        str(hash(os.environ.get(c.env, ""))) for c in providers.PROVIDERS[provider_id].credentials
+    )
+
+
+def provider_panel(prefix, problem=None):
+    """Choose the AI provider, models and keys. Saves and reruns on submit."""
+    settings = providers.load_settings()
     if problem:
         st.error(problem)
+
+    provider_ids = list(providers.PROVIDERS)
+    provider_id = st.selectbox(
+        "Chat provider",
+        provider_ids,
+        index=provider_ids.index(settings.chat_provider),
+        format_func=lambda pid: providers.PROVIDERS[pid].label,
+        key=f"{prefix}-provider",
+    )
+    provider = providers.PROVIDERS[provider_id]
+    if provider.help:
+        st.caption(provider.help)
+
+    models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
+    current_model = (
+        settings.chat_model_or_default if provider_id == settings.chat_provider
+        else provider.default_chat_model
+    )
+    if current_model and current_model not in models:
+        models = [current_model, *models]
+    model = st.selectbox(
+        "Chat model",
+        models,
+        index=models.index(current_model) if current_model in models else None,
+        accept_new_options=True,
+        placeholder="Choose or type a model ID",
+        key=f"{prefix}-model-{provider_id}",
+    )
+
+    choices = providers.embedding_choices()
+    embedding_options = list(choices)
+    if provider_id == settings.chat_provider:
+        current_embedding = settings.embedding
+    else:
+        current_embedding = providers.default_embedding_for(provider_id)
+    embedding = st.selectbox(
+        "Embeddings (used to search your documents)",
+        embedding_options,
+        index=embedding_options.index(current_embedding),
+        format_func=choices.get,
+        key=f"{prefix}-embedding-{provider_id}",
+    )
+    if prefix == "sidebar" and embedding != settings.embedding:
+        st.caption(
+            "Changing embeddings builds a separate index for this folder; "
+            "the current one is kept if you switch back."
+        )
+
+    candidate = providers.Settings(provider_id, model or "", embedding)
+    entered = {}
+    for used_id in providers.providers_in_use(candidate):
+        for credential in providers.PROVIDERS[used_id].credentials:
+            saved = os.environ.get(credential.env, "")
+            if credential.secret:
+                value = st.text_input(
+                    credential.label,
+                    type="password",
+                    placeholder="Saved - leave blank to keep" if saved else "",
+                    key=f"{prefix}-{credential.env}",
+                )
+            else:
+                value = st.text_input(
+                    credential.label,
+                    value=saved or credential.default,
+                    key=f"{prefix}-{credential.env}",
+                )
+            if value.strip() and value.strip() != saved:
+                entered[credential.env] = value.strip()
+
+    if st.button("Save", type="primary", use_container_width=True, key=f"{prefix}-save"):
+        if not model:
+            st.error("Choose a chat model.")
+            return
+        missing = [
+            c.label for c in providers.missing_credentials(candidate)
+            if c.env not in entered
+        ]
+        if missing:
+            st.error("Enter: " + ", ".join(missing))
+            return
+        if entered:
+            providers.save_credentials(entered)
+        providers.save_settings(candidate)
+        cached_chat_models.clear()
+        st.rerun()
+
+
+def ai_setup_page(problem=None):
+    """Full-page setup shown until the chosen providers have their keys."""
+    st.title("Local RAG")
     st.write(
         "Local RAG answers questions about the documents in "
-        f"`{config.PROJECT_DIR}` using Amazon Bedrock. "
-        "Enter your Bedrock API key to start. It is saved for your user "
-        "account on this computer, so you only enter it once."
+        f"`{config.PROJECT_DIR}`. Choose the AI service to use and enter its "
+        "key. Keys are saved for your user account on this computer, so you "
+        "only enter them once."
     )
-    with st.form("bedrock-key"):
-        api_key = st.text_input("Bedrock API key", type="password")
-        region = st.text_input("AWS region", value=os.environ.get("AWS_REGION", config.AWS_REGION))
-        if st.form_submit_button("Save and build index", type="primary"):
-            if api_key.strip() and region.strip():
-                save_user_settings(api_key.strip(), region.strip())
-                # The Bedrock clients read the key when they are created:
-                # drop them so the next run builds new ones with this key.
-                for module in ("graph", "vectorstore", "bedrock"):
-                    sys.modules.pop(module, None)
-                st.rerun()
-            st.error("Enter both the API key and the region.")
+    with st.container(border=True):
+        provider_panel("setup", problem)
     st.stop()
 
 
-def is_rejected_key(error):
-    code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
-    return code in {
-        "AccessDeniedException",
-        "UnrecognizedClientException",
-        "ExpiredTokenException",
-        "InvalidSignatureException",
-    }
-
-
-if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
-    bedrock_key_form()
-
-from vectorstore import vectorstore  # noqa: E402 - needs the key (see above)
-from graph import ask  # noqa: E402
+if providers.missing_credentials(providers.load_settings()):
+    ai_setup_page()
 
 
 def render_sources(sources):
@@ -217,7 +284,7 @@ def run_sync_command(command):
         bucket=config.S3_VECTOR_BUCKET,
         index=config.S3_VECTOR_INDEX,
         chroma_path=config.CHROMA_DIR,
-        collection=config.COLLECTION_NAME,
+        collection=providers.collection_name(providers.load_settings().embedding),
         region=config.AWS_REGION,
         full=False,
     )
@@ -242,6 +309,7 @@ refresh_requested = st.session_state.pop("refresh_index_requested", False)
 
 
 def ensure_index(refresh=False):
+    vectorstore = get_vectorstore()
     if refresh or not vectorstore.get()["ids"]:
         message = "Refreshing index..." if refresh else "Building index from this project's files..."
         with st.spinner(message):
@@ -252,9 +320,11 @@ def ensure_index(refresh=False):
 try:
     index_status = ensure_index(refresh_requested)
 except Exception as error:  # botocore ClientError; imported lazily by boto3
-    if not is_rejected_key(error):
+    if isinstance(error, providers.ProviderConfigurationError):
+        ai_setup_page(str(error))
+    if not providers.is_rejected_key(error):
         raise
-    bedrock_key_form(f"Bedrock rejected the API key: {error}")
+    ai_setup_page(f"The embeddings service rejected the key: {error}")
 
 if "conversation_history" not in st.session_state:
     st.session_state.conversation_history = load_conversations()
@@ -360,6 +430,13 @@ def delete_conversation_dialog(thread_id):
 
 
 with st.sidebar:
+    active = providers.load_settings()
+    with st.expander(
+        f"AI provider: {providers.PROVIDERS[active.chat_provider].label} · "
+        f"{active.chat_model_or_default}"
+    ):
+        provider_panel("sidebar")
+
     if st.button("New conversation", use_container_width=True):
         st.session_state.conversation_history[st.session_state.thread_id] = list(
             st.session_state.messages
@@ -554,6 +631,8 @@ def submit_question(question):
                 )
             except Exception as error:
                 answer, sources = f"I couldn't answer that: {error}", []
+                if providers.is_rejected_key(error):
+                    answer += " - check the key under 'AI provider' in the sidebar."
                 st.error(answer)
                 st.session_state.messages.append(
                     {

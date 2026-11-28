@@ -12,11 +12,13 @@ APP_DIR = os.environ.get("LOCAL_RAG_APP_DIR", BASE_DIR)  # never indexed
 PROJECT_DIR = os.environ.get("LOCAL_RAG_DOCUMENTS_DIR", os.path.dirname(BASE_DIR))
 DATA_DIR = os.environ.get("LOCAL_RAG_DATA_DIR", os.path.join(BASE_DIR, "data"))
 
-# Per-user settings shared by every folder (the Bedrock key you enter in the
+# Per-user settings shared by every folder (the AI keys you enter in the
 # app is saved here, so it is entered once per computer, not once per folder).
-USER_ENV_PATH = os.path.join(
-    platformdirs.user_config_dir("LocalRAG", appauthor=False), ".env"
+USER_CONFIG_DIR = os.environ.get("LOCAL_RAG_CONFIG_DIR") or platformdirs.user_config_dir(
+    "LocalRAG", appauthor=False
 )
+USER_ENV_PATH = os.path.join(USER_CONFIG_DIR, ".env")
+SETTINGS_PATH = os.path.join(USER_CONFIG_DIR, "settings.json")  # chosen provider/models
 
 # Loads AWS_BEARER_TOKEN_BEDROCK (and optionally AWS_REGION) from .env so your
 # API key doesn't need to be exported in your shell every session. Earlier
@@ -25,7 +27,7 @@ load_dotenv(os.path.join(DATA_DIR, ".env"))
 load_dotenv(USER_ENV_PATH)
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-# --- Bedrock models (verify these for your account, see README) ---
+# --- AWS Bedrock defaults (the AI provider is chosen in the app) ---
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 S3_VECTOR_BUCKET = os.environ.get("S3_VECTOR_BUCKET", "")
 S3_VECTOR_INDEX = os.environ.get("S3_VECTOR_INDEX", "")
