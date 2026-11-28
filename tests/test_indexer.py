@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import config
-from indexer import build_index, chunk, read_file
+from indexer import build_index, chunk, read_file, save_upload
 
 
 class IndexerTests(unittest.TestCase):
@@ -44,6 +44,51 @@ class IndexerTests(unittest.TestCase):
                 build_index(store)
 
             self.assertEqual(store.documents, {})
+
+    def test_build_index_skips_the_app_and_its_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for relative in ("notes.md", "LocalRAG/_internal/LICENSE.txt",
+                             "LocalRAG.app/Contents/readme.txt", ".localrag/x.txt"):
+                path = os.path.join(folder, relative)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write("text")
+
+            added = []
+
+            class Store:
+                def get(self, include=None):
+                    return {"ids": [], "metadatas": []}
+
+                def delete(self, ids):
+                    pass
+
+                def add_documents(self, documents, ids):
+                    added.extend(document.metadata["source"] for document in documents)
+
+            with patch.object(config, "PROJECT_DIR", folder), patch.object(
+                config, "APP_DIR", os.path.join(folder, "LocalRAG")
+            ), patch.object(config, "DATA_DIR", os.path.join(folder, ".localrag")), patch.object(
+                config, "INDEX_STATUS_PATH", os.path.join(folder, ".localrag", "status.json")
+            ):
+                build_index(Store())
+
+            self.assertEqual(set(added), {"notes.md"})
+
+    def test_save_upload_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(config, "PROJECT_DIR", folder):
+            first = save_upload("report.pdf", b"one")
+            second = save_upload("report.pdf", b"two")
+
+            self.assertEqual(os.path.basename(first), "report.pdf")
+            self.assertEqual(os.path.basename(second), "report (2).pdf")
+            with open(first, "rb") as file:
+                self.assertEqual(file.read(), b"one")
+
+    def test_save_upload_rejects_unsupported_types(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(config, "PROJECT_DIR", folder):
+            with self.assertRaises(ValueError):
+                save_upload("program.exe", b"x")
 
     def test_chunk_preserves_content_with_overlap(self):
         with patch.object(config, "CHUNK_SIZE", 6), patch.object(config, "CHUNK_OVERLAP", 2):

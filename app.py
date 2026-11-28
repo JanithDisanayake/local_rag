@@ -17,9 +17,10 @@ from types import SimpleNamespace
 import streamlit as st
 
 import config
-from indexer import build_index, get_index_status
-from vectorstore import vectorstore
+import providers
 from graph import ask
+from vectorstore import get_vectorstore
+from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
 st.set_page_config(page_title="Local RAG", page_icon="🔎")
@@ -67,13 +68,132 @@ st.markdown(
         margin: 0 !important;
         pointer-events: auto !important;
     }
-    section[data-testid="stSidebar"] div[data-testid="stSidebarContent"] {
-        overflow: hidden !important;
-    }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_chat_models(provider_id, credentials_fingerprint):
+    """Model list per provider; refetched when its credentials change."""
+    return providers.list_chat_models(provider_id)
+
+
+def credentials_fingerprint(provider_id):
+    return "|".join(
+        str(hash(os.environ.get(c.env, ""))) for c in providers.PROVIDERS[provider_id].credentials
+    )
+
+
+def provider_panel(prefix, problem=None):
+    """Choose the AI provider, models and keys. Saves and reruns on submit."""
+    settings = providers.load_settings()
+    if problem:
+        st.error(problem)
+
+    provider_ids = list(providers.PROVIDERS)
+    provider_id = st.selectbox(
+        "Chat provider",
+        provider_ids,
+        index=provider_ids.index(settings.chat_provider),
+        format_func=lambda pid: providers.PROVIDERS[pid].label,
+        key=f"{prefix}-provider",
+    )
+    provider = providers.PROVIDERS[provider_id]
+    if provider.help:
+        st.caption(provider.help)
+
+    models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
+    current_model = (
+        settings.chat_model_or_default if provider_id == settings.chat_provider
+        else provider.default_chat_model
+    )
+    if current_model and current_model not in models:
+        models = [current_model, *models]
+    model = st.selectbox(
+        "Chat model",
+        models,
+        index=models.index(current_model) if current_model in models else None,
+        accept_new_options=True,
+        placeholder="Choose or type a model ID",
+        key=f"{prefix}-model-{provider_id}",
+    )
+
+    choices = providers.embedding_choices()
+    embedding_options = list(choices)
+    if provider_id == settings.chat_provider:
+        current_embedding = settings.embedding
+    else:
+        current_embedding = providers.default_embedding_for(provider_id)
+    embedding = st.selectbox(
+        "Embeddings (used to search your documents)",
+        embedding_options,
+        index=embedding_options.index(current_embedding),
+        format_func=choices.get,
+        key=f"{prefix}-embedding-{provider_id}",
+    )
+    if prefix == "sidebar" and embedding != settings.embedding:
+        st.caption(
+            "Changing embeddings builds a separate index for this folder; "
+            "the current one is kept if you switch back."
+        )
+
+    candidate = providers.Settings(provider_id, model or "", embedding)
+    entered = {}
+    for used_id in providers.providers_in_use(candidate):
+        for credential in providers.PROVIDERS[used_id].credentials:
+            saved = os.environ.get(credential.env, "")
+            if credential.secret:
+                value = st.text_input(
+                    credential.label,
+                    type="password",
+                    placeholder="Saved - leave blank to keep" if saved else "",
+                    key=f"{prefix}-{credential.env}",
+                )
+            else:
+                value = st.text_input(
+                    credential.label,
+                    value=saved or credential.default,
+                    key=f"{prefix}-{credential.env}",
+                )
+            if value.strip() and value.strip() != saved:
+                entered[credential.env] = value.strip()
+
+    if st.button("Save", type="primary", use_container_width=True, key=f"{prefix}-save"):
+        if not model:
+            st.error("Choose a chat model.")
+            return
+        missing = [
+            c.label for c in providers.missing_credentials(candidate)
+            if c.env not in entered
+        ]
+        if missing:
+            st.error("Enter: " + ", ".join(missing))
+            return
+        if entered:
+            providers.save_credentials(entered)
+        providers.save_settings(candidate)
+        cached_chat_models.clear()
+        st.rerun()
+
+
+def ai_setup_page(problem=None):
+    """Full-page setup shown until the chosen providers have their keys."""
+    st.title("Local RAG")
+    st.write(
+        "Local RAG answers questions about the documents in "
+        f"`{config.PROJECT_DIR}`. Choose the AI service to use and enter its "
+        "key. Keys are saved for your user account on this computer, so you "
+        "only enter them once."
+    )
+    with st.container(border=True):
+        provider_panel("setup", problem)
+    st.stop()
+
+
+if providers.missing_credentials(providers.load_settings()):
+    ai_setup_page()
 
 
 def render_sources(sources):
@@ -161,7 +281,7 @@ def run_sync_command(command):
         bucket=config.S3_VECTOR_BUCKET,
         index=config.S3_VECTOR_INDEX,
         chroma_path=config.CHROMA_DIR,
-        collection=config.COLLECTION_NAME,
+        collection=providers.collection_name(providers.load_settings().embedding),
         region=config.AWS_REGION,
         full=False,
     )
@@ -186,6 +306,7 @@ refresh_requested = st.session_state.pop("refresh_index_requested", False)
 
 
 def ensure_index(refresh=False):
+    vectorstore = get_vectorstore()
     if refresh or not vectorstore.get()["ids"]:
         message = "Refreshing index..." if refresh else "Building index from this project's files..."
         with st.spinner(message):
@@ -193,7 +314,14 @@ def ensure_index(refresh=False):
     return get_index_status(vectorstore)
 
 
-index_status = ensure_index(refresh_requested)
+try:
+    index_status = ensure_index(refresh_requested)
+except Exception as error:  # botocore ClientError; imported lazily by boto3
+    if isinstance(error, providers.ProviderConfigurationError):
+        ai_setup_page(str(error))
+    if not providers.is_rejected_key(error):
+        raise
+    ai_setup_page(f"The embeddings service rejected the key: {error}")
 
 if "conversation_history" not in st.session_state:
     st.session_state.conversation_history = load_conversations()
@@ -299,7 +427,12 @@ def delete_conversation_dialog(thread_id):
 
 
 with st.sidebar:
-    if st.button("New conversation", use_container_width=True):
+    if st.button(
+        "New conversation",
+        icon=":material/add:",
+        type="primary",
+        use_container_width=True,
+    ):
         st.session_state.conversation_history[st.session_state.thread_id] = list(
             st.session_state.messages
         )
@@ -328,9 +461,57 @@ with st.sidebar:
         st.session_state.pop("pending_question", None)
         st.rerun()
 
+    with st.container(border=True):
+        folder_name = os.path.basename(os.path.normpath(config.PROJECT_DIR)) or config.PROJECT_DIR
+        st.markdown(f":material/folder: **{folder_name}**", help=config.PROJECT_DIR)
+        count_column, refresh_column = st.columns([0.78, 0.22], vertical_alignment="center")
+        with count_column:
+            st.caption(
+                f"{index_status['file_count']} files · {index_status['chunk_count']} chunks indexed"
+            )
+        with refresh_column:
+            if st.button(
+                "",
+                icon=":material/refresh:",
+                help="Re-index the folder (picks up new, changed and deleted files)",
+                key="refresh-index",
+                use_container_width=True,
+            ):
+                st.session_state.refresh_index_requested = True
+                st.rerun()
+
+        with st.popover("Add documents", icon=":material/upload_file:", use_container_width=True):
+            with st.form("add-documents", clear_on_submit=True, border=False):
+                uploads = st.file_uploader(
+                    "Files are copied into the folder and indexed",
+                    type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
+                    accept_multiple_files=True,
+                )
+                if st.form_submit_button("Add and index", type="primary", use_container_width=True):
+                    if uploads:
+                        saved = [
+                            os.path.basename(save_upload(upload.name, upload.getvalue()))
+                            for upload in uploads
+                        ]
+                        st.session_state.uploaded_files = saved
+                        st.session_state.refresh_index_requested = True
+                        st.rerun()
+        if st.session_state.get("uploaded_files"):
+            st.success("Added: " + ", ".join(st.session_state.pop("uploaded_files")))
+
+    active = providers.load_settings()
+    with st.expander(
+        f"AI provider: {providers.PROVIDERS[active.chat_provider].label}",
+        icon=":material/smart_toy:",
+    ):
+        st.caption(f"Model: {active.chat_model_or_default}")
+        provider_panel("sidebar")
+
     if st.session_state.conversation_history:
-        st.subheader("Conversation history")
-        with st.container(height=420, border=False):
+        st.markdown("**Conversation history**")
+        # Scroll inside a fixed box only once the list gets long.
+        many = len(st.session_state.conversation_history) > 5
+        with st.container(height=320 if many else "content", border=False):
             conversation_ids = list(st.session_state.conversation_history)
             conversation_ids = sorted(
                 enumerate(conversation_ids),
@@ -384,62 +565,25 @@ with st.sidebar:
                             st.session_state.editing_thread_id = None
                             st.rerun()
 
-    with st.container(border=True):
-        st.subheader("Index Status")
-        status_columns = st.columns(2)
-        with status_columns[0]:
-            st.metric("Files", index_status["file_count"])
-        with status_columns[1]:
-            st.metric("Chunks", index_status["chunk_count"])
 
-        action_columns = st.columns(5)
-        with action_columns[0]:
-            if st.button(
-                "",
-                icon=":material/settings:",
-                help="Setup S3 Vectors",
-                key="s3-setup",
-                use_container_width=True,
-            ):
-                run_sync_command("setup")
-        with action_columns[1]:
-            if st.button(
-                "",
-                icon=":material/info:",
-                help="Show S3 Vector status",
-                key="s3-status",
-                use_container_width=True,
-            ):
-                run_sync_command("status")
-        with action_columns[2]:
-            if st.button(
-                "",
-                icon=":material/refresh:",
-                help="Refresh local index",
-                key="s3-refresh",
-                use_container_width=True,
-            ):
-                st.session_state.refresh_index_requested = True
-                st.rerun()
-        with action_columns[3]:
-            if st.button(
-                "",
-                icon=":material/cloud_upload:",
-                help="Backup to S3 Vectors",
-                key="s3-backup",
-                use_container_width=True,
-            ):
-                run_sync_command("backup")
-        with action_columns[4]:
-            if st.button(
-                "",
-                icon=":material/cloud_download:",
-                help="Restore from S3 Vectors",
-                key="s3-restore",
-                use_container_width=True,
-            ):
-                run_sync_command("restore")
 
+    st.divider()
+    with st.expander("Cloud backup (S3 Vectors)", icon=":material/cloud:"):
+        sync_columns = st.columns(4)
+        for column, (command, icon, label) in zip(
+            sync_columns,
+            (
+                ("setup", ":material/settings:", "Set up S3 Vectors"),
+                ("status", ":material/info:", "Show S3 Vectors status"),
+                ("backup", ":material/cloud_upload:", "Back up to S3 Vectors"),
+                ("restore", ":material/cloud_download:", "Restore from S3 Vectors"),
+            ),
+        ):
+            with column:
+                if st.button(
+                    "", icon=icon, help=label, key=f"s3-{command}", use_container_width=True
+                ):
+                    run_sync_command(command)
 
 if st.session_state.editing_thread_id:
     rename_conversation_dialog(st.session_state.editing_thread_id)
@@ -448,7 +592,7 @@ elif st.session_state.deleting_thread_id:
 
 st.title("Local RAG")
 st.caption(
-    f"Scoped to this project's files - {index_status['file_count']} files, "
+    f"Scoped to {config.PROJECT_DIR} - {index_status['file_count']} files, "
     f"{index_status['chunk_count']} chunks indexed"
 )
 
@@ -474,6 +618,8 @@ def submit_question(question):
                 )
             except Exception as error:
                 answer, sources = f"I couldn't answer that: {error}", []
+                if providers.is_rejected_key(error):
+                    answer += " - check the key under 'AI provider' in the sidebar."
                 st.error(answer)
                 st.session_state.messages.append(
                     {

@@ -47,7 +47,9 @@ import chromadb
 # ---------------------------------------------------------------------------
 DEFAULT_CHROMA_PATH = "./chroma_db"
 DEFAULT_COLLECTION = "project_docs"
-MANIFEST_PATH = "./s3vectors_manifest.json"
+# Kept in the data folder when the launcher sets it, so a packaged app never
+# writes into its current directory (often read-only, e.g. "/" on macOS).
+MANIFEST_PATH = os.path.join(os.environ.get("LOCAL_RAG_DATA_DIR", "."), "s3vectors_manifest.json")
 BATCH_SIZE = 200  # vectors per put_vectors / delete_vectors call (stay well under API limits)
 DISTANCE_METRIC = "cosine"  # match whatever your Chroma collection uses
 

@@ -1,60 +1,157 @@
-# .local_rag
+# Local RAG
 
-A hidden, self-contained tool for chatting with the project it lives inside.
-Search happens locally (Chroma, stored right here in `.local_rag/chroma_db`);
-only embedding and answer generation go out to Bedrock. No subscription -
-pay per token, that's it.
+A local-first tool for chatting with a folder of documents. Put the app inside
+any folder and open it: it indexes the documents in that folder (and its
+subfolders) into a local Chroma database, then answers questions about them.
 
 This is a source-available, bring-your-own-key tool. Your documents and
 Bedrock credentials stay on your machine unless you choose to use the optional
-cloud vector store. Bedrock still receives the text needed to create
-embeddings and generate answers, so review your data policy before indexing
-sensitive content.
+cloud vector store. The app reads files locally and does not grant Bedrock
+access to your directory. During indexing, each supported document chunk is
+sent to Bedrock for embeddings; retrieved chunks are sent again when
+generating an answer. Review your data policy before indexing sensitive
+content.
 
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
 project, recursively.
 
-## Files
+## Desktop app (Windows, macOS, Linux)
+
+1. Download the ZIP for your system from the GitHub release and extract it.
+2. Move the app into the folder you want to chat with:
+   - Windows / Linux: move the whole `LocalRAG` folder there.
+   - macOS: drag `LocalRAG.app` there **in Finder** (see the macOS note below).
+3. Open it (`LocalRAG.exe`, `LocalRAG`, or `LocalRAG.app`). The first time,
+   it asks which AI service to use and for its key (see **AI providers**
+   below). Keys are saved for your user account, so other folders don't ask
+   again.
+4. It indexes the folder's documents and opens the chat in its own window.
+
+```
+Reports/                  <- the folder being indexed
+ ├── LocalRAG/            <- the app (Windows/Linux), or LocalRAG.app (macOS)
+ ├── .localrag/           <- created automatically: Chroma index, chat history
+ ├── q3-summary.pdf
+ └── notes/plan.docx
+```
+
+Each folder gets its own index in a hidden `.localrag/` folder, so a copy of
+the app in another folder has its own documents and history, and moving the
+folder keeps its index. The app's own files and `.localrag/` are never
+indexed. If the folder isn't writable, the index is kept in your user's
+app-data folder instead.
+
+**Adding documents later:** drop files into the folder and click refresh
+(the ⟳ button) in the sidebar, or use **Add documents** in the sidebar to
+upload files: they are copied into the folder (never overwriting an existing
+file) and indexed straight away. Refreshing only re-embeds new or changed
+files, and removes files that were deleted.
+
+The window's **Local RAG** menu opens the indexed folder, the data folder, or
+the chat in your browser. The server log is `.localrag/server.log`. Set
+`LOCAL_RAG_DOCUMENTS_DIR` or `LOCAL_RAG_DATA_DIR` to override either location.
+
+Platform notes:
+
+- **macOS:** the release build isn't signed, so the first time, right-click the
+  app and choose **Open**. Move it with Finder before opening it: a downloaded
+  app opened where it was unzipped runs from a temporary copy (App
+  Translocation) and can't see its folder; Local RAG tells you if that
+  happens. The CI build is for Apple silicon.
+- **Windows:** uses Edge WebView2, which ships with Windows 10 and 11.
+- **Linux:** uses Qt WebEngine, bundled with the app. If no window can be
+  created, the app opens in your browser instead.
+
+## AI providers
+
+Pick the service in the app: on first start, or later under **AI provider**
+in the sidebar. There are two choices:
+
+- **Chat provider and model** write the answers: **Roar AI** (the default),
+  **Claude (Anthropic)**, **ChatGPT (OpenAI)** or **AWS Bedrock**. The model
+  list comes from your account where the service publishes one; you can also
+  type any model ID.
+- **Embeddings** turn your documents into vectors for search: Roar AI or
+  OpenAI `text-embedding-3-small`/`-large`, Bedrock Titan, or **On this
+  computer**, a small local model (all-MiniLM-L6-v2, downloaded once, about
+  80 MB) that needs no key and keeps your documents on your machine during
+  indexing. Anthropic has no embeddings API, so Claude users pick one of the
+  others.
+
+| Provider | What you enter |
+|---|---|
+| Roar AI | API key and base URL from your Roar AI account (OpenAI-compatible) |
+| Claude (Anthropic) | Anthropic API key |
+| ChatGPT (OpenAI) | OpenAI API key |
+| AWS Bedrock | Bedrock API key and region |
+
+Keys are stored in a `.env` file in your user's config folder, readable only
+by you. Each embedding model has its own index, so switching embeddings
+builds a new index for the folder and switching back reuses the old one.
+Answers are streamed from Roar AI, OpenAI and Claude. Claude Opus, Sonnet and
+Fable models use Anthropic's server-side refusal fallback.
+
+## Source files
 
 - `config.py` — every setting, in one place (models, chunk size, paths)
-- `bedrock.py` — the only file that talks to AWS: `embed()` and `ask()`
+- `providers.py` — the only file that talks to AI services (chat + embeddings)
 - `indexer.py` — reads project files, chunks them, stores them in Chroma
 - `ingest.py` — manually rebuild the index (run after editing project files)
 - `chat.py` — chat loop; builds the index automatically the first time
+- `app.py` — the Streamlit interface
+- `launcher.py` — desktop launcher: native window plus background server
+- `build.py` — packages the desktop app with PyInstaller
 - `.env.example` — template for your Bedrock API key; copy to `.env` and fill in
-- `.gitignore` — keeps `.env` and `chroma_db/` out of version control
+- `.gitignore` — keeps credentials and generated data out of version control
 
-## 1. Where this lives
+## 1. Running from source
 
-```
-your-project/
- ├── cv/
- ├── index.html
- └── .local_rag/
-      ├── config.py
-      ├── bedrock.py
-      ├── indexer.py
-      ├── ingest.py
-      ├── chat.py
-      └── requirements.txt
-```
-
-Everything here targets the folder *above* `.local_rag` automatically -
-that's your project root - and skips its own files, so it only ever indexes
-your real content (`cv/`, `index.html`, etc).
+Like the app, a source checkout indexes the folder it sits in, so clone it as
+a hidden `.local_rag/` folder inside the folder to index. Its own data goes
+in `.local_rag/data/`. Set `LOCAL_RAG_DOCUMENTS_DIR` to index another folder.
 
 ## 2. Setup
 
+macOS / Linux:
+
 ```bash
-cd .local_rag
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 3. AWS setup (one-time)
+Windows (PowerShell):
 
-This uses a **Bedrock API key** (bearer token) instead of a full IAM access
+```powershell
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Then start the desktop window, or use `--browser` to open it in your browser:
+
+```bash
+python launcher.py
+```
+
+### Building the desktop app
+
+```bash
+pip install -r requirements-dev.txt
+python build.py
+```
+
+This writes `dist/LocalRAG.app` on macOS or the portable `dist/LocalRAG/`
+folder on Windows and Linux, plus `dist/LocalRAG-<platform>.zip`. PyInstaller
+can't cross-compile, so build on each system you want to support.
+
+The GitHub Actions workflow in `.github/workflows/build-release.yml` runs the
+tests and builds all three on native runners. Run it manually, or push a tag
+such as `v1.0.0` to create a GitHub release with the three ZIP files.
+
+## 3. AWS Bedrock setup (optional)
+
+Only needed if you choose AWS Bedrock. This uses a **Bedrock API key** (bearer token) instead of a full IAM access
 key/secret pair - simpler to set up, and it can only call Bedrock/Bedrock
 Runtime actions, nothing else in your account.
 
@@ -62,7 +159,8 @@ Runtime actions, nothing else in your account.
    Embeddings V2 and the Claude model you want to use.
 2. In the Bedrock console: **API keys** → generate a key (short-term,
    12 hours, is the safer choice; long-term is fine for personal exploration).
-3. Copy `.env.example` to `.env` inside `.local_rag/` and paste your key in:
+3. The desktop app asks for the key on first start. From source you can
+   also copy `.env.example` to `.env` in the checkout and paste your key in:
    ```bash
    cp .env.example .env
    ```
@@ -104,7 +202,9 @@ python ingest.py
 
 Same file path always gets the same chunk ID, so this overwrites old chunks
 for changed files instead of duplicating them. To start completely fresh,
-delete `.local_rag/chroma_db` and run `chat.py` or `ingest.py` again.
+delete the `chroma_db` folder inside the data folder (`.localrag/` for the
+app, `data/` from source) and refresh again. In the app, use the sidebar's
+refresh button after changing files in the folder.
 
 ## Tuning
 
