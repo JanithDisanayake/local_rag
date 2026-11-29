@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 Manually (re)build the index for the project this folder lives in.
 Run this after you've changed project files.

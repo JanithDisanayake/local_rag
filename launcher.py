@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """Start Local RAG as a desktop app on Windows, macOS or Linux.
 
 The launcher runs in two roles:

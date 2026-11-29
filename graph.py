@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 The retrieve-then-generate flow, built as a LangGraph graph so conversation
 history persists across turns (per thread_id) without any manual list-

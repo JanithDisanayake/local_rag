@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """Build a native Local RAG desktop app for the current operating system.
 
 PyInstaller cannot cross-compile, so run this once per OS (the GitHub Actions

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 Chat with the project this folder lives inside. Remembers earlier turns in
 the same run - ask a follow-up question and it understands what "it" refers to.
@@ -36,7 +38,7 @@ def main():
 
         answer, sources = ask(thread_id, question)
 
-        print(f"\nClaude: {answer}")
+        print(f"\nAnswer: {answer}")
         if sources:
             print(f"[Sources: {', '.join(sources)}]")
         print()

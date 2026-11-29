@@ -4,13 +4,18 @@ A local-first tool for chatting with a folder of documents. Put the app inside
 any folder and open it: it indexes the documents in that folder (and its
 subfolders) into a local Chroma database, then answers questions about them.
 
-This is a source-available, bring-your-own-key tool. Your documents and
-Bedrock credentials stay on your machine unless you choose to use the optional
-cloud vector store. The app reads files locally and does not grant Bedrock
-access to your directory. During indexing, each supported document chunk is
-sent to Bedrock for embeddings; retrieved chunks are sent again when
-generating an answer. Review your data policy before indexing sensitive
-content.
+[![CI](https://github.com/JanithDisanayake/local_rag/actions/workflows/build-release.yml/badge.svg)](https://github.com/JanithDisanayake/local_rag/actions/workflows/build-release.yml)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+
+Local RAG is free, open-source software (AGPL-3.0-or-later) that brings your
+own AI key: use Roar AI, Claude, ChatGPT or AWS Bedrock, with no subscription.
+
+**What leaves your computer:** the app reads your files locally and never
+gives an AI service access to your folder. Text is sent only to the
+providers you choose: document chunks to the embeddings provider while
+indexing (nothing, if you pick the on-device embeddings), and the passages
+relevant to each question to the chat provider. Review your provider's data
+policy before indexing sensitive content.
 
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
 project, recursively.
@@ -228,23 +233,35 @@ Run the offline test suite from this directory:
 python -m unittest discover -s tests -v
 ```
 
-The tests do not call AWS or require a Bedrock key. Use `.env.example` as the
-template for local credentials, and never commit `.env`.
+The tests run offline: they never call an AI service or need an API key. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full development setup.
 
-## Licensing and commercial use
+## License
 
-Individuals may use and modify this project for personal, educational, and
-other non-commercial purposes under the [Personal Use License](LICENSE).
+Copyright (c) 2026 Janith Disanayake and contributors.
 
-Businesses and organizations need a separate commercial license for internal
-use, redistribution, private hosting, SaaS, embedding, resale, or
-white-labeling. See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for the
-commercial licensing policy.
+Local RAG is free software: you can redistribute it and/or modify it under
+the terms of the [GNU Affero General Public License](LICENSE) as published by
+the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version. It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license for
+details.
 
-This project is source-available, not OSI-approved open source. Hosted
-operation, private AWS/VPC deployments, support, and custom integrations may
-be offered under commercial agreements.
+In short: you may use Local RAG for any purpose, including commercially. If
+you distribute it, or let others use a modified version over a network, you
+must make your source code available under the same license.
 
-Bug reports, documentation improvements, tests, and small features are
-welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
-before opening an issue.
+If those terms don't fit your use, for example a closed-source product or a
+hosted service with private modifications, a separate
+[commercial license](LICENSE-COMMERCIAL.md) is available.
+
+Third-party dependencies keep their own licenses (mostly MIT, Apache-2.0 and
+BSD; the Linux desktop build bundles Qt for Python, which is LGPL-3.0).
+
+## Contributing
+
+Bug reports, documentation, tests and features are welcome. Please read
+[CONTRIBUTING.md](CONTRIBUTING.md), including how contributions are licensed,
+and the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues
+privately as described in [SECURITY.md](SECURITY.md).
