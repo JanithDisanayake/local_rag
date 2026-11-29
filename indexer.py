@@ -217,7 +217,11 @@ _HEADING = re.compile(
     r"^\s*((?:chapter|unit|lesson|module|section)\s+[0-9ivxlc]+\b[^\n]{0,80})\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
-
+# Markdown files: "#", "##" and "###" headings open sections too.
+_MD_HEADING = re.compile(
+    r"^\s*((?:chapter|unit|lesson|module|section)\s+[0-9ivxlc]+\b[^\n]{0,80}|#{1,3}[ \t]+[^\n]{1,120})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 def read_pages(path):
     """Return ``[(page_number, text), ...]`` for one file.
@@ -251,11 +255,12 @@ def looks_scanned(pages, min_chars_per_page):
     return total / len(pages) < min_chars_per_page
 
 
-def chunk_pages(pages, size=None, overlap=None):
+def chunk_pages(pages, size=None, overlap=None, markdown=False):
     """Split pages into chunks that remember their page and chapter.
 
     Each chunk is ``{"text", "page", "chapter"}``. A chunk never spans two
-    chapters: a new heading starts a new chunk. Within a chapter, text flows
+    chapters: a new heading starts a new chunk (with ``markdown``, "#" headings
+    count too). Within a chapter, text flows
     across page breaks and the chunk keeps the page it starts on.
     """
     size = size or config.CHUNK_SIZE
@@ -277,12 +282,12 @@ def chunk_pages(pages, size=None, overlap=None):
 
     for page_number, text in pages:
         # Split the page at headings so each heading opens a fresh chunk.
-        parts = _HEADING.split(text or "")
+        parts = (_MD_HEADING if markdown else _HEADING).split(text or "")
         # parts = [before, heading1, after1, heading2, after2, ...]
         for index, part in enumerate(parts):
             if index % 2 == 1:  # a heading
                 flush()
-                chapter = " ".join(part.split())
+                chapter = " ".join(part.split()).lstrip("#").strip()
                 part = part + "\n"
             if not part.strip():
                 continue

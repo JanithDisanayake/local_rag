@@ -124,8 +124,9 @@ class IngestAndSearchTests(ServiceTestCase):
         chunks = self.search("esoft", [11], "photosynthesis glucose").json()["chunks"]
         self.assertTrue(chunks)
         self.assertEqual(chunks[0]["title"], "Biology")
-        self.assertEqual(chunks[0]["page"], 1)
+        self.assertIsNone(chunks[0]["page"])  # only PDFs have real page numbers
         self.assertEqual(chunks[0]["chapter"], "Chapter 1 Plants")
+        self.assertTrue(chunks[0]["content"].startswith("[Biology › Chapter 1 Plants]\n"))
 
     def test_search_never_crosses_tenants_or_unlisted_versions(self):
         self.ingest("esoft", 1, LONG)
@@ -182,6 +183,22 @@ class ChunkPagesTests(unittest.TestCase):
         self.assertTrue(all(("b b" in c["text"]) == (c["chapter"] == "Unit 2 Decimals") for c in chunks))
         self.assertEqual(chunks[-1]["page"], 2)
         self.assertTrue(all(len(c["text"]) <= 300 for c in chunks))
+
+    def test_markdown_headings_open_sections(self):
+        text = "---\ntitle: Session 5\n---\n# Session 5\nIntro.\n## Step 3: Do\nBuild it.\n#hashtag stays text"
+        plain = indexer.chunk_pages([(1, text)])
+        self.assertEqual({c["chapter"] for c in plain}, {None})
+        chunks = indexer.chunk_pages([(1, text)], markdown=True)
+        self.assertEqual([c["chapter"] for c in chunks], [None, "Session 5", "Step 3: Do"])
+        self.assertIn("#hashtag stays text", chunks[-1]["text"])
+
+    def test_chunks_are_labelled_with_title_and_section(self):
+        chunks = [{"text": "Build it.", "page": 1, "chapter": "Step 3: Do"}, {"text": "Intro.", "page": 1, "chapter": None}]
+        service.label_chunks(chunks, "Session 5", paged=False)
+        self.assertEqual(chunks[0], {"text": "[Session 5 › Step 3: Do]\nBuild it.", "page": None, "chapter": "Step 3: Do"})
+        self.assertEqual(chunks[1]["text"], "[Session 5]\nIntro.")
+        pdf = [{"text": "x", "page": 4, "chapter": None}]
+        self.assertEqual(service.label_chunks(pdf, "", paged=True), [{"text": "x", "page": 4, "chapter": None}])
 
     def test_detect_heading_and_scanned(self):
         self.assertEqual(indexer.detect_heading("x\nUNIT 3: Forces\ny"), "UNIT 3: Forces")

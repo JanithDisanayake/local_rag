@@ -41,7 +41,7 @@ import vectorstore
 log = logging.getLogger("kavi.service")
 
 TENANT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-EXTENSIONS = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "text": ".txt", "web page": ".html", "html": ".html"}
+EXTENSIONS = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "text": ".txt", "md": ".md", "markdown": ".md", "web page": ".html", "html": ".html"}
 
 app = FastAPI(title="Local RAG · Kavi service", version="1.0")
 
@@ -225,6 +225,19 @@ def _callback(req: IngestRequest, payload):
         log.error("callback failed for %s/%s: %s", req.tenant, req.versionId, error)
 
 
+def label_chunks(chunks, title, paged):
+    """Start each chunk with its document title and section, so a passage like
+    "Step 3: Do" is still found by a question about that document ("Session 5").
+    Only PDFs have real page numbers; other files carry none."""
+    for chunk in chunks:
+        label = " › ".join(x for x in (title, chunk.get("chapter")) if x)
+        if label and not chunk["text"].startswith(label):
+            chunk["text"] = f"[{label}]\n{chunk['text']}"
+        if not paged:
+            chunk["page"] = None
+    return chunks
+
+
 def process(req: IngestRequest):
     """Download, read, chunk, embed and store one document version, then report back."""
     tenant, version_id = req.tenant, str(req.versionId)
@@ -245,7 +258,8 @@ def process(req: IngestRequest):
                             "preview": "", "error": "Very little text found: this looks like a scanned document."})
             return
 
-        chunks = indexer.chunk_pages(pages)
+        chunks = indexer.chunk_pages(pages, markdown=extension == ".md")
+        label_chunks(chunks, req.title, paged=extension == ".pdf")
         metadata = {
             "tenant": tenant, "version_id": version_id,
             "resource_id": None if req.resourceId is None else str(req.resourceId),
