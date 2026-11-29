@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 Streamlit chat interface for this project's RAG index. Remembers earlier
 turns in the same browser session via LangGraph's per-thread memory.
@@ -23,7 +25,23 @@ from vectorstore import get_vectorstore
 from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
-st.set_page_config(page_title="Local RAG", page_icon="🔎")
+SOURCE_URL = "https://github.com/JanithDisanayake/local_rag"
+
+st.set_page_config(
+    page_title="Local RAG",
+    page_icon="🔎",
+    menu_items={
+        "Get help": f"{SOURCE_URL}#readme",
+        "Report a bug": f"{SOURCE_URL}/issues/new/choose",
+        # AGPL section 13: tell people who use this over a network where the
+        # source is.
+        "About": (
+            "**Local RAG** is free software, licensed under the "
+            f"[GNU AGPL v3.0 or later]({SOURCE_URL}/blob/main/LICENSE). "
+            f"[Source code]({SOURCE_URL})."
+        ),
+    },
+)
 st.markdown(
     """
     <style>
@@ -584,6 +602,10 @@ with st.sidebar:
                     "", icon=icon, help=label, key=f"s3-{command}", use_container_width=True
                 ):
                     run_sync_command(command)
+    st.caption(
+        f"Free software under the [AGPL-3.0]({SOURCE_URL}/blob/main/LICENSE) · "
+        f"[Source code]({SOURCE_URL})"
+    )
 
 if st.session_state.editing_thread_id:
     rename_conversation_dialog(st.session_state.editing_thread_id)

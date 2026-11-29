@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 The local Chroma vector store, wrapped with LangChain so indexer.py and
 graph.py share one consistent object instead of talking to chromadb

@@ -1,10 +1,28 @@
 # Changelog
 
-All notable changes to this project will be documented here.
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-- Added personal-use licensing, contribution guidance, and security policy.
-- Added offline tests for chunking and supported document parsing.
-- Pinned direct Python dependencies for reproducible installs.
-- Documented the Streamlit entry point and Bedrock data flow.
+### Changed
+- Relicensed as free and open-source software under the GNU AGPL v3.0 or
+  later, with an optional commercial license. Replaces the earlier
+  personal-use license.
+- The Linux desktop build uses Qt for Python (PySide6, LGPL) instead of PyQt6.
+
+### Added
+- Desktop app for Windows, macOS and Linux (native window via pywebview,
+  packaged with PyInstaller; CI builds all three on every pull request).
+- Indexes the folder the app is placed in, with a per-folder index in a
+  hidden `.localrag/` folder, and an "Add documents" uploader.
+- Choice of AI provider in the app: Roar AI, Claude (Anthropic), ChatGPT
+  (OpenAI) or AWS Bedrock, plus on-device embeddings that need no key.
+- Code of Conduct, issue and pull request templates, security policy with
+  private vulnerability reporting, and Dependabot.
+
+## Earlier
+
+- Streamlit chat interface with saved conversations, index status and
+  S3 Vectors backup/restore.
+- Offline tests for chunking and document parsing; pinned dependencies.

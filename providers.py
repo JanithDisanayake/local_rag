@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """The AI services Local RAG can use, and the one place that talks to them.
 
 Two independent choices, both saved per user (settings.json in the user's

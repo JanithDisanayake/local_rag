@@ -1,0 +1,52 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never paste API keys, `.env` contents or private documents.**
+        Security issues: please report them privately (see SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Put the app in a folder with ...
+        2. Click ...
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS (Apple silicon), macOS (Intel), Linux, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How do you run it?
+      options: [Desktop app (release ZIP), From source (launcher.py), From source (streamlit run app.py)]
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Chat provider
+      options: [Roar AI, Claude (Anthropic), ChatGPT (OpenAI), AWS Bedrock, Not relevant]
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or log
+      description: The error shown in the app, or the end of `.localrag/server.log`. Remove anything sensitive first.
+      render: text

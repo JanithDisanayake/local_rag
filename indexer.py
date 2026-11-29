@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
 """
 Shared logic for turning the project's files into chunks in the vector store.
 Used by both ingest.py (manual re-index) and chat.py/app.py
