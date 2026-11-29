@@ -6,11 +6,13 @@ on:
     branches:
       - main
   push:
+    branches:
+      - main  # keeps main's status (and the README badge) current
     tags:
       - "v*"
 
-# A newer push to the same PR cancels the run still in progress; tag builds
-# always run to completion.
+# A newer push to the same PR cancels the run still in progress; builds of
+# main and of tags always run to completion.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
