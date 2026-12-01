@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-01
+
 ### Changed
 - Relicensed as free and open-source software under the GNU AGPL v3.0 or
   later, with an optional commercial license. Replaces the earlier
@@ -26,3 +28,5 @@ All notable changes to this project are documented here. The format follows
 - Streamlit chat interface with saved conversations, index status and
   S3 Vectors backup/restore.
 - Offline tests for chunking and document parsing; pinned dependencies.
+
+[0.1.0]: https://github.com/JanithDisanayake/local_rag/releases/tag/v0.1.0
