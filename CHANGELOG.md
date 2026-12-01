@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 ## [0.1.0] - 2026-12-01
 
 ### Changed
+- Updated pypdf to 6.21.4 to pick up security fixes.
 - Relicensed as free and open-source software under the GNU AGPL v3.0 or
   later, with an optional commercial license. Replaces the earlier
   personal-use license.
