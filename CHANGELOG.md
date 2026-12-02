@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 ## Unreleased
 
 ### Added
+- Offline mode: choose "On this computer (Ollama, LM Studio)" as the chat
+  provider to answer with a local model. With on-device embeddings too, no
+  document or question leaves the computer and no key is needed.
 - macOS installer: a `.dmg` to drag Local RAG into Applications. An installed
   app asks which folder to chat with, remembers it, and can switch folders
   from the **Local RAG → Choose folder…** menu. Copying the app into a folder

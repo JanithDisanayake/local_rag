@@ -158,6 +158,19 @@ def provider_panel(prefix, problem=None):
         )
 
     candidate = providers.Settings(provider_id, model or "", embedding)
+    if providers.is_offline(candidate):
+        st.success(
+            "Fully offline: your documents and questions stay on this computer. "
+            "The first index downloads the small search model once (about 80 MB).",
+            icon=":material/wifi_off:",
+        )
+    elif provider_id == providers.LOCAL_CHAT:
+        st.warning(
+            "Answers run on this computer, but these embeddings send your "
+            "documents to an online service while indexing. Pick "
+            f"'{providers.LOCAL_EMBEDDING_LABEL}' to work fully offline.",
+            icon=":material/cloud_upload:",
+        )
     entered = {}
     for used_id in providers.providers_in_use(candidate):
         for credential in providers.PROVIDERS[used_id].credentials:
@@ -522,7 +535,10 @@ with st.sidebar:
         f"AI provider: {providers.PROVIDERS[active.chat_provider].label}",
         icon=":material/smart_toy:",
     ):
-        st.caption(f"Model: {active.chat_model_or_default}")
+        st.caption(
+            f"Model: {active.chat_model_or_default}"
+            + (" · fully offline" if providers.is_offline(active) else "")
+        )
         provider_panel("sidebar")
 
     if st.session_state.conversation_history:
