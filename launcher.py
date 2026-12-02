@@ -133,7 +133,11 @@ def storage_dirs(app_dir=None, documents_dir=None):
 
 def install_roots():
     """Folders apps are installed into, rather than placed next to documents."""
-    roots = [Path("/Applications"), Path.home() / "Applications"]
+    roots = [Path("/Applications")]
+    try:
+        roots.append(Path.home() / "Applications")
+    except RuntimeError:  # no home directory (e.g. HOME/USERPROFILE unset)
+        pass
     if sys.platform == "win32":
         for name in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
             if os.environ.get(name):

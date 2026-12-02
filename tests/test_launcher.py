@@ -191,6 +191,10 @@ class LauncherTests(unittest.TestCase):
                 Path(directory).resolve(),
             )
 
+    def test_install_roots_work_without_a_home_directory(self):
+        with patch.object(launcher.Path, "home", side_effect=RuntimeError):
+            self.assertEqual(launcher.install_roots()[0], Path("/Applications"))
+
     def test_window_title_names_the_folder(self):
         self.assertEqual(
             launcher.window_title(Path("/Users/me/Reports")), "Local RAG — Reports"
