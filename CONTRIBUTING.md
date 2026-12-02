@@ -42,9 +42,41 @@ focused, update the README when behavior or setup changes, and add tests for
 new indexing, parsing or provider behavior. CI runs the tests and builds the
 desktop app on Windows, macOS and Linux for every pull request.
 
+## Planning and tracking
+
+All work is planned on the
+[Local RAG project board](https://github.com/users/JanithDisanayake/projects/7),
+which tracks **issues, not pull requests**:
+
+- **Every change starts with an issue.** Features, fixes, docs and releases
+  each get one, even small ones. Search for an existing issue first.
+- **Every pull request closes its issue.** Put `Closes #N` at the top of the
+  description. Pull requests themselves don't go on the board: the linked
+  issue moves instead, and GitHub closes it when the pull request merges.
+  GitHub only links the issue when the pull request targets `main`, so
+  retarget a stacked pull request to `main` before relying on the link.
+- **Dependency updates** from Dependabot are tracked together in one issue
+  per batch, which lists the pull requests. Don't edit Dependabot pull
+  requests to add `Closes`: Dependabot rewrites their descriptions.
+- **Fill in the board fields** for each issue:
+  - **Status:** Todo, In Progress (being worked on or has an open pull
+    request) or Done (merged or released).
+  - **Phase:** the release or stage it belongs to, for example
+    `4 · Offline & new layout (v0.2.0)` or `5 · Later`.
+  - **Start date / Target date:** used by the Roadmap view. Use real dates
+    for past work and best guesses for future work.
+  - **Milestone:** the release it ships in (for example `v0.2.0`), once that
+    is decided.
+- **Work done without an issue** (for example commits pushed straight to
+  `main`) still gets a closed issue afterwards that lists its commits, so the
+  board and roadmap show the whole history.
+- When a release ships, close its milestone and post a project status update
+  with what shipped and what's next.
+
 ## Pull requests
 
-Use a descriptive title and explain the user-visible change. Mention anything
+Use a descriptive title, start the description with `Closes #N` for the
+issue it resolves, and explain the user-visible change. Mention anything
 that affects which data is sent to AI providers, where keys or data are
 stored, or the desktop packaging. Maintainers may ask for tests,
 documentation or a narrower change before merging.
