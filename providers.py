@@ -6,7 +6,8 @@ Two independent choices, both saved per user (settings.json in the user's
 config folder) and picked from the app's sidebar:
 
 * Chat: who writes the answers - Roar AI, Claude (Anthropic), ChatGPT
-  (OpenAI) or AWS Bedrock.
+  (OpenAI), AWS Bedrock, or a model on this computer (Ollama, LM Studio or
+  any other local OpenAI-compatible server), which works with no internet.
 * Embeddings: who turns text into vectors for search. Anthropic has no
   embeddings API, so Claude users pick another one, including a local model
   that runs on this computer and needs no key.
@@ -29,6 +30,10 @@ import config
 
 class ProviderConfigurationError(RuntimeError):
     """A provider is used without the key (or other setting) it needs."""
+
+
+class LocalServerError(RuntimeError):
+    """The local model server isn't running, or lacks the chosen model."""
 
 
 @dataclass(frozen=True)
@@ -97,7 +102,25 @@ PROVIDERS = {
         embedding_models=(config.EMBED_MODEL_ID,),
         help="Use the model or inference profile IDs enabled in your Bedrock console.",
     ),
+    "local": Provider(
+        id="local",
+        label="On this computer (Ollama, LM Studio)",
+        credentials=(
+            Credential(
+                "LOCAL_LLM_BASE_URL", "Local server address", secret=False,
+                default="http://localhost:11434/v1",
+            ),
+        ),
+        default_chat_model="",
+        help=(
+            "Works with no internet and no key. Start Ollama or LM Studio and "
+            "download a model there, then pick it here. Ollama's address is "
+            "http://localhost:11434/v1, LM Studio's is http://localhost:1234/v1."
+        ),
+    ),
 }
+
+LOCAL_CHAT = "local"
 
 LOCAL_EMBEDDING = "local"
 LOCAL_EMBEDDING_LABEL = "On this computer (free, private, no key)"
@@ -215,6 +238,11 @@ def _credential(env):
     return value
 
 
+def is_offline(settings):
+    """True when both chat and embeddings run on this computer."""
+    return settings.chat_provider == LOCAL_CHAT and settings.embedding == LOCAL_EMBEDDING
+
+
 def is_rejected_key(error):
     """True when a provider refused our credentials (vs. any other failure)."""
     if type(error).__name__ in {"AuthenticationError", "PermissionDeniedError"}:
@@ -246,6 +274,9 @@ def _anthropic_client(api_key):
 def _openai_compatible(provider_id):
     if provider_id == "roar":
         return _openai_client(_credential("ROAR_API_KEY"), _credential("ROAR_BASE_URL"))
+    if provider_id == LOCAL_CHAT:
+        # Local servers ignore the key, but the OpenAI client requires one.
+        return _openai_client("local", _credential("LOCAL_LLM_BASE_URL"))
     return _openai_client(_credential("OPENAI_API_KEY"), None)
 
 
@@ -253,9 +284,9 @@ def list_chat_models(provider_id):
     """Chat model ids from the provider's own model list, or the built-in list."""
     provider = PROVIDERS[provider_id]
     try:
-        if provider_id in ("roar", "openai"):
+        if provider_id in ("roar", "openai", LOCAL_CHAT):
             ids = [model.id for model in _openai_compatible(provider_id).models.list()]
-            skip = re.compile(r"embedding|image|tts|whisper|dall-e|moderation|audio|realtime|^jev$")
+            skip = re.compile(r"embed|image|tts|whisper|dall-e|moderation|audio|realtime|^jev$")
             ids = sorted(i for i in ids if not skip.search(i))
         elif provider_id == "anthropic":
             ids = [model.id for model in _anthropic_client(_credential("ANTHROPIC_API_KEY")).models.list()]
@@ -279,7 +310,7 @@ def ask_model(settings, system, messages):
         raise ProviderConfigurationError("Choose a chat model under 'AI provider' in the sidebar.")
     if provider_id == "anthropic":
         return _ask_claude(model, system, messages)
-    if provider_id in ("roar", "openai"):
+    if provider_id in ("roar", "openai", LOCAL_CHAT):
         return _ask_openai_compatible(provider_id, model, system, messages)
     return _ask_bedrock(model, system, messages)
 
@@ -308,18 +339,35 @@ def _ask_claude(model, system, messages):
 
 
 def _ask_openai_compatible(provider_id, model, system, messages):
+    import openai
+
     client = _openai_compatible(provider_id)
-    # Streamed: Roar AI stops non-streamed requests after about two minutes.
-    stream = client.chat.completions.create(
-        model=model,
-        messages=[{"role": "system", "content": system}]
-        + [{"role": role, "content": text} for role, text in messages],
-        stream=True,
-    )
-    parts = []
-    for chunk in stream:
-        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-            parts.append(chunk.choices[0].delta.content)
+    try:
+        # Streamed: Roar AI stops non-streamed requests after about two minutes.
+        stream = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": system}]
+            + [{"role": role, "content": text} for role, text in messages],
+            stream=True,
+        )
+        parts = []
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                parts.append(chunk.choices[0].delta.content)
+    except openai.APIConnectionError as error:
+        if provider_id != LOCAL_CHAT:
+            raise
+        raise LocalServerError(
+            f"Couldn't reach the local model server at {client.base_url}. "
+            "Start Ollama or LM Studio, or check the address under 'AI provider'."
+        ) from error
+    except openai.NotFoundError as error:
+        if provider_id != LOCAL_CHAT:
+            raise
+        raise LocalServerError(
+            f"The local server doesn't have the model '{model}'. Download it "
+            f"first (for Ollama: ollama pull {model}), or pick another model."
+        ) from error
     return "".join(parts).strip()
 
 

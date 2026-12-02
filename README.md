@@ -9,13 +9,16 @@ subfolders) into a local Chroma database, then answers questions about them.
 
 Local RAG is free, open-source software (AGPL-3.0-or-later) that brings your
 own AI key: use Roar AI, Claude, ChatGPT or AWS Bedrock, with no subscription.
+Or run it **fully offline** with a model on your own computer through Ollama
+or LM Studio: then nothing leaves your machine.
 
 **What leaves your computer:** the app reads your files locally and never
 gives an AI service access to your folder. Text is sent only to the
 providers you choose: document chunks to the embeddings provider while
 indexing (nothing, if you pick the on-device embeddings), and the passages
 relevant to each question to the chat provider. Review your provider's data
-policy before indexing sensitive content.
+policy before indexing sensitive content. In offline mode (see below), both
+happen on your computer and nothing is sent anywhere.
 
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
 project, recursively.
@@ -73,9 +76,10 @@ Pick the service in the app: on first start, or later under **AI provider**
 in the sidebar. There are two choices:
 
 - **Chat provider and model** write the answers: **Roar AI** (the default),
-  **Claude (Anthropic)**, **ChatGPT (OpenAI)** or **AWS Bedrock**. The model
-  list comes from your account where the service publishes one; you can also
-  type any model ID.
+  **Claude (Anthropic)**, **ChatGPT (OpenAI)**, **AWS Bedrock**, or **On this
+  computer** (a local model through Ollama or LM Studio). The model list comes
+  from your account or local server where it publishes one; you can also type
+  any model ID.
 - **Embeddings** turn your documents into vectors for search: Roar AI or
   OpenAI `text-embedding-3-small`/`-large`, Bedrock Titan, or **On this
   computer**, a small local model (all-MiniLM-L6-v2, downloaded once, about
@@ -89,12 +93,34 @@ in the sidebar. There are two choices:
 | Claude (Anthropic) | Anthropic API key |
 | ChatGPT (OpenAI) | OpenAI API key |
 | AWS Bedrock | Bedrock API key and region |
+| On this computer | Nothing, unless your local server uses another address |
 
 Keys are stored in a `.env` file in your user's config folder, readable only
 by you. Each embedding model has its own index, so switching embeddings
 builds a new index for the folder and switching back reuses the old one.
 Answers are streamed from Roar AI, OpenAI and Claude. Claude Opus, Sonnet and
 Fable models use Anthropic's server-side refusal fallback.
+
+### Offline mode
+
+To answer questions with no internet and no key, run a model on your own
+computer:
+
+1. Install [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai)
+   and download a chat model there, for example `ollama pull llama3.2`.
+   Smaller models (3-8B) run on most laptops; larger ones answer better but
+   need more memory.
+2. In Local RAG, under **AI provider**, choose **On this computer (Ollama, LM
+   Studio)** as the chat provider and **On this computer** for embeddings.
+3. Leave the address as `http://localhost:11434/v1` for Ollama, or use
+   `http://localhost:1234/v1` for LM Studio (start its server first). Any other
+   OpenAI-compatible local server works too.
+
+The app says **Fully offline** when both choices run locally. The first index
+needs the internet once to download the small search model (about 80 MB);
+after that, indexing and chat work without a connection. Local models are
+slower and usually less accurate than the online ones, especially on long or
+tricky questions.
 
 ## Source files
 

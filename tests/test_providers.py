@@ -66,6 +66,25 @@ class SettingsTests(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(os.stat(config.USER_ENV_PATH).st_mode & 0o777, 0o600)
 
+    def test_local_chat_needs_no_key_and_defaults_to_local_embeddings(self):
+        self.assertEqual(providers.default_embedding_for("local"), "local")
+        settings = providers.Settings("local", "llama3.2", "local")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(providers.missing_credentials(settings), [])
+
+    def test_offline_only_when_chat_and_embeddings_are_local(self):
+        self.assertTrue(providers.is_offline(providers.Settings("local", "m", "local")))
+        self.assertFalse(
+            providers.is_offline(providers.Settings("local", "m", "openai:text-embedding-3-small"))
+        )
+        self.assertFalse(providers.is_offline(providers.Settings("anthropic", "m", "local")))
+
+    def test_local_settings_round_trip(self):
+        providers.save_settings(providers.Settings("local", "llama3.2", "local"))
+        settings = providers.load_settings()
+
+        self.assertEqual((settings.chat_provider, settings.chat_model), ("local", "llama3.2"))
+
 
 class CollectionTests(unittest.TestCase):
     def test_bedrock_titan_keeps_existing_collection(self):
@@ -95,6 +114,80 @@ class ChatTests(unittest.TestCase):
         kwargs = client.chat.completions.create.call_args.kwargs
         self.assertTrue(kwargs["stream"])
         self.assertEqual(kwargs["messages"][0], {"role": "system", "content": "system"})
+
+    def _local_settings(self):
+        return providers.Settings("local", "llama3.2", "local")
+
+    def test_local_uses_default_ollama_address_without_a_key(self):
+        providers._openai_client.cache_clear()
+        with patch.dict(os.environ, {}, clear=True):
+            client = providers._openai_compatible("local")
+
+        self.assertEqual(str(client.base_url).rstrip("/"), "http://localhost:11434/v1")
+
+    def test_local_server_address_can_be_changed(self):
+        providers._openai_client.cache_clear()
+        with patch.dict(os.environ, {"LOCAL_LLM_BASE_URL": "http://localhost:1234/v1"}, clear=True):
+            client = providers._openai_compatible("local")
+
+        self.assertEqual(str(client.base_url).rstrip("/"), "http://localhost:1234/v1")
+
+    def test_local_chat_streams_through_openai_compatible_api(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="Offline"))])
+        ]
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            answer = providers.ask_model(self._local_settings(), "system", [("user", "hi")])
+
+        self.assertEqual(answer, "Offline")
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["model"], "llama3.2")
+
+    def test_local_server_not_running_gives_clear_error(self):
+        import httpx
+        import openai
+
+        client = MagicMock(base_url="http://localhost:11434/v1/")
+        client.chat.completions.create.side_effect = openai.APIConnectionError(
+            request=httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+        )
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            with self.assertRaisesRegex(providers.LocalServerError, "Start Ollama or LM Studio"):
+                providers.ask_model(self._local_settings(), "system", [("user", "hi")])
+
+    def test_missing_local_model_suggests_downloading_it(self):
+        import httpx
+        import openai
+
+        request = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+        client = MagicMock(base_url="http://localhost:11434/v1/")
+        client.chat.completions.create.side_effect = openai.NotFoundError(
+            "model not found", response=httpx.Response(404, request=request), body=None
+        )
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            with self.assertRaisesRegex(providers.LocalServerError, "ollama pull llama3.2"):
+                providers.ask_model(self._local_settings(), "system", [("user", "hi")])
+
+    def test_local_model_list_skips_embedding_models(self):
+        client = MagicMock()
+        client.models.list.return_value = [
+            SimpleNamespace(id="llama3.2:latest"), SimpleNamespace(id="nomic-embed-text:latest"),
+        ]
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            self.assertEqual(providers.list_chat_models("local"), ["llama3.2:latest"])
+
+    def test_online_connection_errors_are_not_relabelled(self):
+        import httpx
+        import openai
+
+        client = MagicMock()
+        client.chat.completions.create.side_effect = openai.APIConnectionError(
+            request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        )
+        settings = providers.Settings("openai", "gpt", "local")
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            with self.assertRaises(openai.APIConnectionError):
+                providers.ask_model(settings, "system", [("user", "hi")])
 
     def _claude_client(self, stop_reason="end_turn"):
         response = SimpleNamespace(
