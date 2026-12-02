@@ -45,28 +45,54 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] {
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        border-radius: 6px;
-        padding: 0.15rem 0.25rem;
-        margin-bottom: 0.35rem;
+    /* Conversation list: compact single-line rows, like other chat apps. */
+    .st-key-conversation-list,
+    .st-key-conversation-list [data-testid="stVerticalBlock"] { gap: 2px !important; }
+    [class*="st-key-conversation-row-"] {
+        border-radius: 8px;
+        padding: 0;
+        margin: 0;
+        transition: background 120ms ease-in-out;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] button {
-        border-color: transparent;
-        background: transparent;
+    [class*="st-key-conversation-row-"]:hover { background: rgba(128, 128, 128, 0.12); }
+    [class*="st-key-conversation-row-"] [data-testid="stHorizontalBlock"] {
+        gap: 0;
+        align-items: center;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
-    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
-    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+    [class*="st-key-conversation-row-"] button {
+        border-color: transparent !important;
+        background: transparent !important;
+        min-height: 2.1rem;
+        padding: 0.2rem 0.4rem;
+    }
+    [class*="st-key-conversation-"] button,
+    [class*="st-key-conversation-"] button > div,
+    [class*="st-key-conversation-"] button > div > span { justify-content: flex-start; }
+    [class*="st-key-conversation-"] button p {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-align: left;
+    }
+    /* The open conversation is highlighted instead of greyed out. */
+    [class*="st-key-conversation-row-"]:has(button:disabled) {
+        background: rgba(128, 128, 128, 0.2);
+    }
+    [class*="st-key-conversation-"] button:disabled {
+        color: inherit !important;
+        opacity: 1;
+        cursor: default;
+    }
+    [class*="st-key-conversation-row-"] [class*="st-key-edit-"] button,
+    [class*="st-key-conversation-row-"] [class*="st-key-delete-"] button {
         opacity: 0;
         pointer-events: none;
+        padding: 0.2rem;
+        justify-content: center;
         transition: opacity 120ms ease-in-out;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
-    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
-    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+    [class*="st-key-conversation-row-"]:hover [class*="st-key-edit-"] button,
+    [class*="st-key-conversation-row-"]:hover [class*="st-key-delete-"] button {
         opacity: 1;
         pointer-events: auto;
     }
@@ -516,8 +542,10 @@ with st.sidebar:
     if st.session_state.conversation_history:
         st.markdown("**Conversation history**")
         # Scroll inside a fixed box only once the list gets long.
-        many = len(st.session_state.conversation_history) > 5
-        with st.container(height=320 if many else "content", border=False):
+        many = len(st.session_state.conversation_history) > 10
+        with st.container(
+            height=400 if many else "content", border=False, key="conversation-list"
+        ):
             conversation_ids = list(st.session_state.conversation_history)
             conversation_ids = sorted(
                 enumerate(conversation_ids),
