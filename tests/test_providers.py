@@ -143,6 +143,40 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(answer, "Offline")
         self.assertEqual(client.chat.completions.create.call_args.kwargs["model"], "llama3.2")
 
+    def test_local_answers_are_length_capped(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = []
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            providers.ask_model(self._local_settings(), "system", [("user", "hi")])
+
+        self.assertEqual(
+            client.chat.completions.create.call_args.kwargs["max_tokens"],
+            providers.LOCAL_MAX_ANSWER_TOKENS,
+        )
+
+    def test_online_answers_are_not_length_capped(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = []
+        settings = providers.Settings("roar", "claude-opus-5-5", "local")
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            providers.ask_model(settings, "system", [("user", "hi")])
+
+        self.assertNotIn("max_tokens", client.chat.completions.create.call_args.kwargs)
+
+    def test_cut_off_local_answer_says_so(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = [
+            SimpleNamespace(choices=[SimpleNamespace(
+                delta=SimpleNamespace(content="again and again"), finish_reason=None)]),
+            SimpleNamespace(choices=[SimpleNamespace(
+                delta=SimpleNamespace(content=None), finish_reason="length")]),
+        ]
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            answer = providers.ask_model(self._local_settings(), "system", [("user", "hi")])
+
+        self.assertTrue(answer.startswith("again and again"))
+        self.assertIn("cut off", answer)
+
     def test_local_server_not_running_gives_clear_error(self):
         import httpx
         import openai

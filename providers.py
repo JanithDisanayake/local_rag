@@ -121,6 +121,7 @@ PROVIDERS = {
 }
 
 LOCAL_CHAT = "local"
+LOCAL_MAX_ANSWER_TOKENS = 2048   # about 1,500 words; stops runaway local answers
 
 LOCAL_EMBEDDING = "local"
 LOCAL_EMBEDDING_LABEL = "On this computer (free, private, no key)"
@@ -342,6 +343,13 @@ def _ask_openai_compatible(provider_id, model, system, messages):
     import openai
 
     client = _openai_compatible(provider_id)
+    request = {}
+    if provider_id == LOCAL_CHAT:
+        # Small local models sometimes repeat themselves without end, and a
+        # local server answers one request at a time, so a runaway answer
+        # would block every later question. Cap the answer length.
+        request["max_tokens"] = LOCAL_MAX_ANSWER_TOKENS
+    finish_reason = None
     try:
         # Streamed: Roar AI stops non-streamed requests after about two minutes.
         stream = client.chat.completions.create(
@@ -349,11 +357,16 @@ def _ask_openai_compatible(provider_id, model, system, messages):
             messages=[{"role": "system", "content": system}]
             + [{"role": role, "content": text} for role, text in messages],
             stream=True,
+            **request,
         )
         parts = []
         for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                parts.append(chunk.choices[0].delta.content)
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if choice.delta and choice.delta.content:
+                parts.append(choice.delta.content)
+            finish_reason = getattr(choice, "finish_reason", None) or finish_reason
     except openai.APIConnectionError as error:
         if provider_id != LOCAL_CHAT:
             raise
@@ -368,7 +381,13 @@ def _ask_openai_compatible(provider_id, model, system, messages):
             f"The local server doesn't have the model '{model}'. Download it "
             f"first (for Ollama: ollama pull {model}), or pick another model."
         ) from error
-    return "".join(parts).strip()
+    answer = "".join(parts).strip()
+    if provider_id == LOCAL_CHAT and finish_reason == "length":
+        answer += (
+            "\n\n_(The answer was cut off because it got too long. Small local "
+            "models sometimes repeat themselves; a larger model usually helps.)_"
+        )
+    return answer
 
 
 @lru_cache(maxsize=4)
