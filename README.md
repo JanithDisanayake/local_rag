@@ -63,9 +63,9 @@ folder keeps its index. The app's own files and `.localrag/` are never
 indexed. If the folder isn't writable, the index is kept in your user's
 app-data folder instead.
 
-**Adding documents later:** drop files into the folder and click refresh
-(the ⟳ button) in the sidebar, or use **Add documents** in the sidebar to
-upload files: they are copied into the folder (never overwriting an existing
+**Adding documents later:** open the folder button at the top right of the
+window. Drop files into the folder and click refresh (the ⟳ button) there, or
+use **Add documents** to upload files: they are copied into the folder (never overwriting an existing
 file) and indexed straight away. Refreshing only re-embeds new or changed
 files, and removes files that were deleted.
 
@@ -88,14 +88,15 @@ Platform notes:
 
 ## AI providers
 
-Pick the service in the app: on first start, or later under **AI provider**
-in the sidebar. There are two choices:
+Pick the service in the app: on first start, or later under **AI provider
+and keys** in the folder button at the top right. There are two choices:
 
-- **Chat provider and model** write the answers: **Roar AI** (the default),
+- **Chat provider** writes the answers: **Roar AI** (the default),
   **Claude (Anthropic)**, **ChatGPT (OpenAI)**, **AWS Bedrock**, or **On this
-  computer** (a local model through Ollama or LM Studio). The model list comes
-  from your account or local server where it publishes one; you can also type
-  any model ID.
+  computer** (a local model through Ollama or LM Studio). Switch between that
+  provider's models with the picker under the chat box, as in other chat apps.
+  The list comes from your account or local server where it publishes one;
+  you can also type any model ID.
 - **Embeddings** turn your documents into vectors for search: Roar AI or
   OpenAI `text-embedding-3-small`/`-large`, Bedrock Titan, or **On this
   computer**, a small local model (all-MiniLM-L6-v2, downloaded once, about
@@ -126,7 +127,7 @@ computer:
    and download a chat model there, for example `ollama pull llama3.2`.
    Smaller models (3-8B) run on most laptops; larger ones answer better but
    need more memory.
-2. In Local RAG, under **AI provider**, choose **On this computer (Ollama, LM
+2. In Local RAG, under **AI provider and keys** (folder button, top right), choose **On this computer (Ollama, LM
    Studio)** as the chat provider and **On this computer** for embeddings.
 3. Leave the address as `http://localhost:11434/v1` for Ollama, or use
    `http://localhost:1234/v1` for LM Studio (start its server first). Any other
@@ -297,8 +298,8 @@ python ingest.py
 Same file path always gets the same chunk ID, so this overwrites old chunks
 for changed files instead of duplicating them. To start completely fresh,
 delete the `chroma_db` folder inside the data folder (`.localrag/` for the
-app, `data/` from source) and refresh again. In the app, use the sidebar's
-refresh button after changing files in the folder.
+app, `data/` from source) and refresh again. In the app, use the refresh button
+under the folder button after changing files in the folder.
 
 ## Tuning
 
