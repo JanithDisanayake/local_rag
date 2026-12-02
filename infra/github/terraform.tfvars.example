@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Paths may use ~.
+
+certificate_p12_path     = "secrets/Certificates.p12"
+certificate_p12_password = "the password you gave the .p12 export"
+
+# Optional: the notarization key (all three, or none).
+# notary_key_p8_path = "secrets/AuthKey_XXXXXXXXXX.p8"
+# notary_key_id      = "XXXXXXXXXX"
+# notary_issuer_id   = "00000000-0000-0000-0000-000000000000"

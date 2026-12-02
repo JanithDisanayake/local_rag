@@ -126,6 +126,77 @@ class LauncherTests(unittest.TestCase):
         ))
         self.assertFalse(launcher.is_translocated(Path("/Users/me/Reports/LocalRAG.app")))
 
+    def test_chosen_folder_keeps_its_data_inside_it(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {}, clear=True
+        ), patch.object(sys, "frozen", True, create=True):
+            chosen = Path(directory) / "Reports"
+            data_dir, documents_dir = launcher.storage_dirs(
+                Path("/Applications/LocalRAG.app"), chosen
+            )
+
+            self.assertEqual(documents_dir, chosen)
+            self.assertEqual(data_dir, chosen / ".localrag")
+
+    def test_app_in_applications_is_installed(self):
+        with patch.object(sys, "frozen", True, create=True):
+            self.assertTrue(launcher.is_installed(Path("/Applications/LocalRAG.app")))
+            self.assertTrue(
+                launcher.is_installed(Path.home() / "Applications" / "LocalRAG.app")
+            )
+            self.assertTrue(launcher.is_installed(
+                Path("/private/var/folders/x/AppTranslocation/ABC/d/LocalRAG.app")
+            ))
+
+    def test_app_copied_into_a_folder_is_portable(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            sys, "frozen", True, create=True
+        ):
+            self.assertFalse(launcher.is_installed(Path(directory) / "LocalRAG.app"))
+
+    def test_source_checkout_is_never_installed(self):
+        with patch.object(sys, "frozen", False, create=True):
+            self.assertFalse(launcher.is_installed(Path("/Applications/LocalRAG.app")))
+
+    def test_installed_app_opens_the_remembered_folder(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"LOCAL_RAG_CONFIG_DIR": directory}, clear=True
+        ), patch.object(sys, "frozen", True, create=True):
+            app = Path("/Applications/LocalRAG.app")
+            self.assertIsNone(launcher.initial_documents_dir(app))
+
+            folder = Path(directory) / "Reports"
+            folder.mkdir()
+            launcher.save_documents_dir(folder)
+            self.assertEqual(launcher.initial_documents_dir(app), folder)
+
+            folder.rmdir()  # a deleted folder asks again
+            self.assertIsNone(launcher.initial_documents_dir(app))
+
+    def test_portable_app_opens_its_parent_folder(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {}, clear=True
+        ), patch.object(sys, "frozen", True, create=True):
+            folder = Path(directory)
+            self.assertEqual(
+                launcher.initial_documents_dir(folder / "LocalRAG.app"), folder
+            )
+
+    def test_folder_argument_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                launcher.initial_documents_dir(
+                    Path("/Applications/LocalRAG.app"), directory
+                ),
+                Path(directory).resolve(),
+            )
+
+    def test_window_title_names_the_folder(self):
+        self.assertEqual(
+            launcher.window_title(Path("/Users/me/Reports")), "Local RAG — Reports"
+        )
+        self.assertEqual(launcher.window_title(None), "Local RAG")
+
     def test_server_command_reruns_bundled_executable(self):
         with patch.object(sys, "frozen", True, create=True), patch.object(
             sys, "executable", "/apps/LocalRAG"

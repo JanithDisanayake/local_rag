@@ -22,15 +22,29 @@ project, recursively.
 
 ## Desktop app (Windows, macOS, Linux)
 
-1. Download the ZIP for your system from the GitHub release and extract it.
-2. Move the app into the folder you want to chat with:
+There are two ways to use it, and you can mix them:
+
+**Install it (macOS).** Download `LocalRAG-macos.dmg` from the GitHub
+release, open it and drag **LocalRAG** to **Applications**, like any Mac app.
+On first start it asks which folder to chat with; it remembers the folder,
+and **Local RAG → Choose folder…** switches to another one.
+
+**Copy it into a folder (all systems).** Put the app inside the folder you
+want to chat with and it indexes that folder, no questions asked. Copy it
+into as many folders as you like:
+
+1. Get the app: the `.zip` for Windows or Linux from the GitHub release
+   (extract it), or on a Mac copy `LocalRAG.app` from the disk image or from
+   Applications (hold ⌥ Option while dragging in Finder to copy).
+2. Move it into the folder:
    - Windows / Linux: move the whole `LocalRAG` folder there.
-   - macOS: drag `LocalRAG.app` there **in Finder** (see the macOS note below).
-3. Open it (`LocalRAG.exe`, `LocalRAG`, or `LocalRAG.app`). The first time,
-   it asks which AI service to use and for its key (see **AI providers**
-   below). Keys are saved for your user account, so other folders don't ask
-   again.
-4. It indexes the folder's documents and opens the chat in its own window.
+   - macOS: put `LocalRAG.app` there **with Finder**.
+3. Open it (`LocalRAG.exe`, `LocalRAG`, or `LocalRAG.app`).
+
+Either way, the window title and the sidebar show the name of the folder
+being indexed. The first time, the app asks which AI service to use and for
+its key (see **AI providers** below). Keys are saved for your user account,
+so other folders don't ask again.
 
 ```
 Reports/                  <- the folder being indexed
@@ -52,17 +66,19 @@ upload files: they are copied into the folder (never overwriting an existing
 file) and indexed straight away. Refreshing only re-embeds new or changed
 files, and removes files that were deleted.
 
-The window's **Local RAG** menu opens the indexed folder, the data folder, or
-the chat in your browser. The server log is `.localrag/server.log`. Set
+The window's **Local RAG** menu chooses another folder, opens the indexed
+folder or the data folder, or opens the chat in your browser. The server log is `.localrag/server.log`. Set
 `LOCAL_RAG_DOCUMENTS_DIR` or `LOCAL_RAG_DATA_DIR` to override either location.
 
 Platform notes:
 
-- **macOS:** the release build isn't signed, so the first time, right-click the
-  app and choose **Open**. Move it with Finder before opening it: a downloaded
-  app opened where it was unzipped runs from a temporary copy (App
-  Translocation) and can't see its folder; Local RAG tells you if that
-  happens. The CI build is for Apple silicon.
+- **macOS:** release builds are signed with a Developer ID and notarized by
+  Apple, so they open normally. If an older or self-built copy shows
+  "Apple could not verify…", click **Done**, then go to **System Settings →
+  Privacy & Security** and click **Open Anyway**. An app that runs from
+  Applications, from the disk image, or straight from Downloads asks for a
+  folder instead of indexing the folder around it. The CI build is for
+  Apple silicon.
 - **Windows:** uses Edge WebView2, which ships with Windows 10 and 11.
 - **Linux:** uses Qt WebEngine, bundled with the app. If no window can be
   created, the app opens in your browser instead.
@@ -146,13 +162,60 @@ pip install -r requirements-dev.txt
 python build.py
 ```
 
-This writes `dist/LocalRAG.app` on macOS or the portable `dist/LocalRAG/`
-folder on Windows and Linux, plus `dist/LocalRAG-<platform>.zip`. PyInstaller
+This writes `dist/LocalRAG.app` plus the `dist/LocalRAG-macos.dmg` installer
+on macOS, or the portable `dist/LocalRAG/` folder on Windows and Linux, plus
+`dist/LocalRAG-<platform>.zip`. PyInstaller
 can't cross-compile, so build on each system you want to support.
 
 The GitHub Actions workflow in `.github/workflows/build-release.yml` runs the
 tests and builds all three on native runners. Run it manually, or push a tag
 such as `v1.0.0` to create a GitHub release with the three ZIP files.
+
+### Signing and notarizing the macOS build
+
+Without a Developer ID signature and Apple's notarization, macOS blocks the
+downloaded app ("Apple could not verify…"). `build.py` signs and notarizes it
+when these environment variables are set, and the workflow sets them from
+these repository secrets:
+
+| Secret | What it is |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | Your own (personal team) **Developer ID Application** certificate and private key, exported from Keychain Access as `.p12`, then `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | The password you gave the `.p12` export |
+| `APPLE_API_KEY_P8` | Full text of an App Store Connect API key (`AuthKey_XXXX.p8`): **Users and Access → Integrations → App Store Connect API**, role **Developer** |
+| `APPLE_API_KEY_ID` | That key's Key ID |
+| `APPLE_API_ISSUER_ID` | The Issuer ID shown above the keys list |
+
+Create the certificate at
+[developer.apple.com/account/resources/certificates](https://developer.apple.com/account/resources/certificates)
+(type **Developer ID Application**) if you don't have one.
+
+The secrets are managed with Terraform in `infra/github/`. Keep the `.p12`
+and `.p8` files in `infra/github/secrets/` and the other values in
+`infra/github/terraform.tfvars`; both are gitignored:
+
+```bash
+cd infra/github
+mkdir -p secrets && mv ~/Downloads/Certificates.p12 ~/Downloads/AuthKey_*.p8 secrets/
+cp terraform.tfvars.example terraform.tfvars   # .p12 password, key IDs
+export GITHUB_TOKEN=$(gh auth token)
+terraform init
+terraform apply
+```
+
+The `notary_*` values are optional until you notarize. After renewing the
+certificate or the key, update `terraform.tfvars` and apply again.
+`secrets/`, `terraform.tfvars` and the Terraform state all hold secret
+values, so they stay local and gitignored: keep them private (`chmod 600`),
+and back up `secrets/` somewhere safe, since Apple only lets you download a
+`.p8` key once.
+
+Builds with the certificate are signed with the hardened runtime
+(entitlements in `packaging/macos/entitlements.plist`). Tag and manual
+builds also notarize and staple the app and the disk image, and a tag build fails rather than
+publish an unsigned Mac app if a secret is missing. To sign locally, set
+`MACOS_CODESIGN_IDENTITY` (and optionally `APPLE_API_KEY_PATH`,
+`APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`) before `python build.py`.
 
 ## 3. AWS Bedrock setup (optional)
 

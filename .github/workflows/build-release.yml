@@ -32,7 +32,7 @@ jobs:
           - name: macOS
             os: macos-latest
             artifact: LocalRAG-macos
-            archive: LocalRAG-macos.zip
+            archive: LocalRAG-macos.*  # .dmg installer and portable .zip
           - name: Linux
             os: ubuntu-latest
             artifact: LocalRAG-linux
@@ -41,6 +41,14 @@ jobs:
     defaults:
       run:
         working-directory: .
+
+    env:
+      # Secrets are empty on forks and Dependabot PRs: those builds skip the
+      # signing steps and produce an ad-hoc signed app, as before.
+      HAS_MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' }}
+      HAS_NOTARY_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+      # Notarizing takes a few minutes, so only release and manual builds do it.
+      NOTARIZE: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
 
     steps:
       - name: Check out source
@@ -59,8 +67,72 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests -v
 
+      - name: Require macOS signing for releases
+        if: >-
+          runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
+          && (env.HAS_MACOS_CERTIFICATE != 'true' || env.HAS_NOTARY_KEY != 'true')
+        run: |
+          echo "::error::Release builds must be signed and notarized. Add the MACOS_CERTIFICATE_* and APPLE_API_* secrets (see README)."
+          exit 1
+
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS' && env.HAS_MACOS_CERTIFICATE == 'true'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
+
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          rm "$certificate"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | grep -o '"Developer ID Application: [^"]*"' | head -n 1 | tr -d '"')"
+          if [ -z "$identity" ]; then
+            echo "::error::The .p12 has no 'Developer ID Application' certificate"
+            exit 1
+          fi
+          echo "MACOS_CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Set up macOS notarization
+        if: >-
+          runner.os == 'macOS' && env.NOTARIZE == 'true'
+          && env.HAS_MACOS_CERTIFICATE == 'true' && env.HAS_NOTARY_KEY == 'true'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/notary_key.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          {
+            echo "APPLE_API_KEY_PATH=$key"
+            echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+            echo "APPLE_API_ISSUER_ID=$APPLE_API_ISSUER_ID"
+          } >> "$GITHUB_ENV"
+
       - name: Build package
         run: python build.py
+
+      - name: Remove macOS signing keychain
+        if: always() && runner.os == 'macOS' && env.MACOS_KEYCHAIN != ''
+        run: |
+          security delete-keychain "$MACOS_KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/notary_key.p8"
 
       - name: Upload package
         uses: actions/upload-artifact@v4
@@ -86,4 +158,6 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: |
+            dist/*.dmg
+            dist/*.zip
