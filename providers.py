@@ -3,7 +3,8 @@
 """The AI services Local RAG can use, and the one place that talks to them.
 
 Two independent choices, both saved per user (settings.json in the user's
-config folder) and picked from the app's sidebar:
+config folder). The provider is picked under the folder button at the top
+right of the app, and the model next to the chat box:
 
 * Chat: who writes the answers - Roar AI, Claude (Anthropic), ChatGPT
   (OpenAI), AWS Bedrock, or a model on this computer (Ollama, LM Studio or
@@ -234,7 +235,7 @@ def _credential(env):
     value = os.environ.get(env) or default
     if not value:
         raise ProviderConfigurationError(
-            f"{env} is not set. Open 'AI provider' in the sidebar to add it."
+            f"{env} is not set. Open the folder button at the top right to add it."
         )
     return value
 
@@ -308,7 +309,7 @@ def ask_model(settings, system, messages):
     provider_id = settings.chat_provider
     model = settings.chat_model_or_default
     if not model:
-        raise ProviderConfigurationError("Choose a chat model under 'AI provider' in the sidebar.")
+        raise ProviderConfigurationError("Choose a chat model from the picker under the chat box.")
     if provider_id == "anthropic":
         return _ask_claude(model, system, messages)
     if provider_id in ("roar", "openai", LOCAL_CHAT):
@@ -372,7 +373,7 @@ def _ask_openai_compatible(provider_id, model, system, messages):
             raise
         raise LocalServerError(
             f"Couldn't reach the local model server at {client.base_url}. "
-            "Start Ollama or LM Studio, or check the address under 'AI provider'."
+            "Start Ollama or LM Studio, or check the address under the folder button at the top right."
         ) from error
     except openai.NotFoundError as error:
         if provider_id != LOCAL_CHAT:

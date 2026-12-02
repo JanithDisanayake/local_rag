@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Changed
+- The folder, its index and the AI provider settings moved from the sidebar
+  to a folder button at the top right that opens and closes on click. Switch
+  models from a picker under the chat box, as in other chat apps.
+
 ### Added
 - Offline mode: choose "On this computer (Ollama, LM Studio)" as the chat
   provider to answer with a local model. With on-device embeddings too, no
