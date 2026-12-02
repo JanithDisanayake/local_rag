@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-02
+
 ### Changed
 - The folder, its index and the AI provider settings moved from the sidebar
   to a folder button at the top right that opens and closes on click. Switch
@@ -40,4 +42,5 @@ All notable changes to this project are documented here. The format follows
   S3 Vectors backup/restore.
 - Offline tests for chunking and document parsing; pinned dependencies.
 
+[0.2.0]: https://github.com/JanithDisanayake/local_rag/releases/tag/v0.2.0
 [0.1.0]: https://github.com/JanithDisanayake/local_rag/releases/tag/v0.1.0
