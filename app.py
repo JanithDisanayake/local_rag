@@ -122,11 +122,15 @@ st.markdown(
         z-index: 999;
     }
     .st-key-app-header {
-        padding: 0.3rem 0;
+        padding: 0.5rem 0;
         border-bottom: 1px solid rgba(128, 128, 128, 0.2);
     }
     .st-key-app-header [data-testid="stHeaderActionElements"] { display: none; }
-    .st-key-app-header h1 { padding: 0.15rem 0 !important; }
+    /* Streamlit pulls headings 16 px out of their box (negative margin), which
+       put the title on top of the bar's line. Give it a box that fits, so the
+       title and buttons centre on one line with equal space above and below. */
+    .st-key-app-header [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
+    .st-key-app-header h1 { padding: 0 !important; line-height: 1.15 !important; }
     /* A little wider than Streamlit's default column, like other chat apps. */
     .stMainBlockContainer,
     [data-testid="stBottomBlockContainer"] { max-width: 54rem !important; }
