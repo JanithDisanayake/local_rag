@@ -126,11 +126,6 @@ st.markdown(
         padding: 0.3rem 0;
         border-bottom: 1px solid rgba(128, 128, 128, 0.2);
     }
-    .st-key-app-header h1 {
-        font-size: 1.5rem;
-        padding: 0;
-        line-height: 1.2;
-    }
     .st-key-app-header [data-testid="stHeaderActionElements"] { display: none; }
     .st-key-folder-toggle button { white-space: nowrap; }
     /* Model picker under the chat box, kept small like other chat apps. */
