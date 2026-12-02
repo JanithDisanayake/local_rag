@@ -45,28 +45,54 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] {
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        border-radius: 6px;
-        padding: 0.15rem 0.25rem;
-        margin-bottom: 0.35rem;
+    /* Conversation list: compact single-line rows, like other chat apps. */
+    .st-key-conversation-list,
+    .st-key-conversation-list [data-testid="stVerticalBlock"] { gap: 2px !important; }
+    [class*="st-key-conversation-row-"] {
+        border-radius: 8px;
+        padding: 0;
+        margin: 0;
+        transition: background 120ms ease-in-out;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"] button {
-        border-color: transparent;
-        background: transparent;
+    [class*="st-key-conversation-row-"]:hover { background: rgba(128, 128, 128, 0.12); }
+    [class*="st-key-conversation-row-"] [data-testid="stHorizontalBlock"] {
+        gap: 0;
+        align-items: center;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
-    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]
-    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+    [class*="st-key-conversation-row-"] button {
+        border-color: transparent !important;
+        background: transparent !important;
+        min-height: 2.1rem;
+        padding: 0.2rem 0.4rem;
+    }
+    [class*="st-key-conversation-"] button,
+    [class*="st-key-conversation-"] button > div,
+    [class*="st-key-conversation-"] button > div > span { justify-content: flex-start; }
+    [class*="st-key-conversation-"] button p {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-align: left;
+    }
+    /* The open conversation is highlighted instead of greyed out. */
+    [class*="st-key-conversation-row-"]:has(button:disabled) {
+        background: rgba(128, 128, 128, 0.2);
+    }
+    [class*="st-key-conversation-"] button:disabled {
+        color: inherit !important;
+        opacity: 1;
+        cursor: default;
+    }
+    [class*="st-key-conversation-row-"] [class*="st-key-edit-"] button,
+    [class*="st-key-conversation-row-"] [class*="st-key-delete-"] button {
         opacity: 0;
         pointer-events: none;
+        padding: 0.2rem;
+        justify-content: center;
         transition: opacity 120ms ease-in-out;
     }
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
-    div[data-testid="stVerticalBlock"][class*="st-key-edit-"] button,
-    div[data-testid="stVerticalBlock"][class*="st-key-conversation-row-"]:hover
-    div[data-testid="stVerticalBlock"][class*="st-key-delete-"] button {
+    [class*="st-key-conversation-row-"]:hover [class*="st-key-edit-"] button,
+    [class*="st-key-conversation-row-"]:hover [class*="st-key-delete-"] button {
         opacity: 1;
         pointer-events: auto;
     }
@@ -86,8 +112,54 @@ st.markdown(
         margin: 0 !important;
         pointer-events: auto !important;
     }
+    /* Title and folder button: a slim bar that sticks under the toolbar. */
+    .stMainBlockContainer { padding-top: 3.9rem !important; }
+    /* The style blocks themselves take no room (their rules still apply). */
+    .stMainBlockContainer [data-testid="stElementContainer"]:has(style) { display: none; }
+    [data-testid="stLayoutWrapper"]:has(> .st-key-app-header) {
+        position: sticky;
+        top: 3.75rem;
+        z-index: 999;
+    }
+    .st-key-app-header {
+        padding: 0.5rem 0;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    }
+    .st-key-app-header [data-testid="stHeaderActionElements"] { display: none; }
+    /* Streamlit pulls headings 16 px out of their box (negative margin), which
+       put the title on top of the bar's line. Give it a box that fits, so the
+       title and buttons centre on one line with equal space above and below. */
+    .st-key-app-header [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
+    .st-key-app-header h1 { padding: 0 !important; line-height: 1.15 !important; }
+    /* A little wider than Streamlit's default column, like other chat apps. */
+    .stMainBlockContainer,
+    [data-testid="stBottomBlockContainer"] { max-width: 54rem !important; }
+    /* Bottom: chat box and model picker close together, little padding. */
+    [data-testid="stBottomBlockContainer"] {
+        padding-top: 0.5rem !important;
+        padding-bottom: 0.5rem !important;
+    }
+    [data-testid="stBottomBlockContainer"] [data-testid="stVerticalBlock"] { gap: 0.25rem !important; }
+    .st-key-folder-toggle button { white-space: nowrap; }
+    /* Model picker under the chat box, kept small like other chat apps. */
+    .st-key-model-picker { margin-top: 0; }
+    .st-key-model-picker div[data-baseweb="select"] > div {
+        border-color: transparent;
+        background: transparent;
+        min-height: 2rem;
+    }
+    .st-key-model-picker div[data-baseweb="select"] > div:hover {
+        border-color: rgba(128, 128, 128, 0.4);
+    }
     </style>
     """,
+    unsafe_allow_html=True,
+)
+# The sticky title bar needs a solid background in the current theme, so
+# messages scrolling underneath don't show through.
+_page_background = "rgb(14, 17, 23)" if st.context.theme.type == "dark" else "white"
+st.markdown(
+    f"<style>.st-key-app-header {{ background: {_page_background}; }}</style>",
     unsafe_allow_html=True,
 )
 
@@ -122,21 +194,29 @@ def provider_panel(prefix, problem=None):
     if provider.help:
         st.caption(provider.help)
 
-    models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
     current_model = (
         settings.chat_model_or_default if provider_id == settings.chat_provider
         else provider.default_chat_model
     )
-    if current_model and current_model not in models:
-        models = [current_model, *models]
-    model = st.selectbox(
-        "Chat model",
-        models,
-        index=models.index(current_model) if current_model in models else None,
-        accept_new_options=True,
-        placeholder="Choose or type a model ID",
-        key=f"{prefix}-model-{provider_id}",
-    )
+    # Day to day, the model is changed next to the chat box. A model is asked
+    # for here only on first setup or when switching to another provider.
+    if prefix == "setup" or provider_id != settings.chat_provider:
+        models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
+        if current_model and current_model not in models:
+            models = [current_model, *models]
+        model = st.selectbox(
+            "Chat model",
+            models,
+            index=models.index(current_model) if current_model in models else None,
+            accept_new_options=True,
+            placeholder="Choose or type a model ID",
+            key=f"{prefix}-model-{provider_id}",
+        )
+    else:
+        model = current_model
+        st.caption(
+            f"Model: **{current_model}** · change it from the picker under the chat box.",
+        )
 
     choices = providers.embedding_choices()
     embedding_options = list(choices)
@@ -151,7 +231,7 @@ def provider_panel(prefix, problem=None):
         format_func=choices.get,
         key=f"{prefix}-embedding-{provider_id}",
     )
-    if prefix == "sidebar" and embedding != settings.embedding:
+    if prefix == "panel" and embedding != settings.embedding:
         st.caption(
             "Changing embeddings builds a separate index for this folder; "
             "the current one is kept if you switch back."
@@ -228,9 +308,11 @@ if providers.missing_credentials(providers.load_settings()):
 
 
 def render_sources(sources):
+    """One compact line under the answer, as in other chat apps."""
     if sources:
-        st.markdown("**Sources**")
-        st.markdown("\n".join(f"- `{source}`" for source in sources))
+        st.caption(
+            ":material/description: " + " · ".join(f"`{source}`" for source in sources),
+        )
 
 
 def load_conversations():
@@ -492,60 +574,14 @@ with st.sidebar:
         st.session_state.pop("pending_question", None)
         st.rerun()
 
-    with st.container(border=True):
-        folder_name = os.path.basename(os.path.normpath(config.PROJECT_DIR)) or config.PROJECT_DIR
-        st.markdown(f":material/folder: **{folder_name}**", help=config.PROJECT_DIR)
-        count_column, refresh_column = st.columns([0.78, 0.22], vertical_alignment="center")
-        with count_column:
-            st.caption(
-                f"{index_status['file_count']} files · {index_status['chunk_count']} chunks indexed"
-            )
-        with refresh_column:
-            if st.button(
-                "",
-                icon=":material/refresh:",
-                help="Re-index the folder (picks up new, changed and deleted files)",
-                key="refresh-index",
-                use_container_width=True,
-            ):
-                st.session_state.refresh_index_requested = True
-                st.rerun()
-
-        with st.popover("Add documents", icon=":material/upload_file:", use_container_width=True):
-            with st.form("add-documents", clear_on_submit=True, border=False):
-                uploads = st.file_uploader(
-                    "Files are copied into the folder and indexed",
-                    type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
-                    accept_multiple_files=True,
-                )
-                if st.form_submit_button("Add and index", type="primary", use_container_width=True):
-                    if uploads:
-                        saved = [
-                            os.path.basename(save_upload(upload.name, upload.getvalue()))
-                            for upload in uploads
-                        ]
-                        st.session_state.uploaded_files = saved
-                        st.session_state.refresh_index_requested = True
-                        st.rerun()
-        if st.session_state.get("uploaded_files"):
-            st.success("Added: " + ", ".join(st.session_state.pop("uploaded_files")))
-
-    active = providers.load_settings()
-    with st.expander(
-        f"AI provider: {providers.PROVIDERS[active.chat_provider].label}",
-        icon=":material/smart_toy:",
-    ):
-        st.caption(
-            f"Model: {active.chat_model_or_default}"
-            + (" · fully offline" if providers.is_offline(active) else "")
-        )
-        provider_panel("sidebar")
 
     if st.session_state.conversation_history:
         st.markdown("**Conversation history**")
         # Scroll inside a fixed box only once the list gets long.
-        many = len(st.session_state.conversation_history) > 5
-        with st.container(height=320 if many else "content", border=False):
+        many = len(st.session_state.conversation_history) > 10
+        with st.container(
+            height=400 if many else "content", border=False, key="conversation-list"
+        ):
             conversation_ids = list(st.session_state.conversation_history)
             conversation_ids = sorted(
                 enumerate(conversation_ids),
@@ -628,11 +664,107 @@ if st.session_state.editing_thread_id:
 elif st.session_state.deleting_thread_id:
     delete_conversation_dialog(st.session_state.deleting_thread_id)
 
-st.title("Local RAG")
-st.caption(
-    f"Scoped to {config.PROJECT_DIR} - {index_status['file_count']} files, "
-    f"{index_status['chunk_count']} chunks indexed"
-)
+def folder_panel():
+    """The indexed folder and the AI service settings, under the top-right button."""
+    st.markdown(f":material/folder: **{folder_name}**")
+    st.caption(config.PROJECT_DIR)
+
+    count_column, refresh_column = st.columns([0.78, 0.22], vertical_alignment="center")
+    with count_column:
+        st.caption(
+            f"{index_status['file_count']} files · {index_status['chunk_count']} chunks indexed"
+        )
+    with refresh_column:
+        if st.button(
+            "",
+            icon=":material/refresh:",
+            help="Re-index the folder (picks up new, changed and deleted files)",
+            key="refresh-index",
+            use_container_width=True,
+        ):
+            st.session_state.refresh_index_requested = True
+            st.rerun()
+
+    with st.expander("Add documents", icon=":material/upload_file:"):
+        with st.form("add-documents", clear_on_submit=True, border=False):
+            uploads = st.file_uploader(
+                "Files are copied into the folder and indexed",
+                type=[extension.lstrip(".") for extension in SUPPORTED_EXTENSIONS],
+                accept_multiple_files=True,
+            )
+            if st.form_submit_button("Add and index", type="primary", use_container_width=True):
+                if uploads:
+                    saved = [
+                        os.path.basename(save_upload(upload.name, upload.getvalue()))
+                        for upload in uploads
+                    ]
+                    st.session_state.uploaded_files = saved
+                    st.session_state.refresh_index_requested = True
+                    st.rerun()
+
+    with st.expander("AI provider and keys", icon=":material/smart_toy:"):
+        provider_panel("panel")
+
+
+folder_name = os.path.basename(os.path.normpath(config.PROJECT_DIR)) or config.PROJECT_DIR
+
+# A slim bar that stays at the top while the conversation scrolls.
+with st.container(key="app-header"):
+    title_column, folder_column = st.columns([0.6, 0.4], vertical_alignment="center")
+with title_column:
+    st.title("Local RAG")
+with folder_column:
+    with st.container(
+        key="folder-toggle", horizontal=True, horizontal_alignment="right",
+        vertical_alignment="center", gap="small",
+    ):
+        # Filled at the end of the run, so an export includes the newest answer.
+        export_slot = st.empty()
+        # A popover opens under its button and closes when clicked again or
+        # when you click elsewhere, so the panel shows only when wanted.
+        with st.popover(
+            folder_name,
+            icon=":material/folder:",
+            width="content",
+        ):
+            folder_panel()
+if st.session_state.get("uploaded_files"):
+    st.toast("Added: " + ", ".join(st.session_state.pop("uploaded_files")), icon=":material/check:")
+
+
+def model_picker():
+    """Switch the chat model from under the chat box, like other chat apps."""
+    settings = providers.load_settings()
+    provider_id = settings.chat_provider
+    current_model = settings.chat_model_or_default
+    models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
+    if current_model and current_model not in models:
+        models = [current_model, *models]
+
+    def save_model():
+        chosen = st.session_state.get(f"chat-model-picker-{provider_id}")
+        if chosen and chosen != current_model:
+            settings.chat_model = chosen
+            providers.save_settings(settings)
+
+    label = providers.PROVIDERS[provider_id].label
+    if providers.is_offline(settings):
+        label = ":material/wifi_off: Offline · " + label
+    with st.container(key="model-picker"):
+        info_column, picker_column = st.columns([0.55, 0.45], vertical_alignment="center")
+        with info_column:
+            st.caption(label, help="Change the provider from the folder button at the top right")
+        with picker_column:
+            st.selectbox(
+                "Model",
+                models,
+                index=models.index(current_model) if current_model in models else None,
+                accept_new_options=True,
+                placeholder="Choose a model",
+                label_visibility="collapsed",
+                key=f"chat-model-picker-{provider_id}",
+                on_change=save_model,
+            )
 
 
 def submit_question(question):
@@ -657,7 +789,7 @@ def submit_question(question):
             except Exception as error:
                 answer, sources = f"I couldn't answer that: {error}", []
                 if providers.is_rejected_key(error):
-                    answer += " - check the key under 'AI provider' in the sidebar."
+                    answer += " - check the key under the folder button at the top right."
                 st.error(answer)
                 st.session_state.messages.append(
                     {
@@ -714,20 +846,24 @@ if not st.session_state.messages:
             st.session_state.pending_question = example
             st.rerun()
 
-if st.session_state.get("messages"):
-    export_data = json.dumps(st.session_state.messages, indent=2)
-    st.download_button(
-        "Export conversation",
-        data=export_data,
-        file_name="local-rag-conversation.json",
-        mime="application/json",
-    )
-
 if st.session_state.get("pending_question"):
     pending_question = st.session_state.pop("pending_question")
     submit_question(pending_question)
 
-question = st.chat_input("Ask something about this project...")
+with st.bottom:
+    question = st.chat_input("Ask something about this project...")
+    model_picker()
 
 if question:
     submit_question(question)
+
+if st.session_state.get("messages"):
+    export_slot.download_button(
+        "",
+        icon=":material/download:",
+        help="Export this conversation (JSON)",
+        data=json.dumps(st.session_state.messages, indent=2),
+        file_name="local-rag-conversation.json",
+        mime="application/json",
+        key="export-conversation",
+    )
