@@ -112,7 +112,6 @@ st.markdown(
         margin: 0 !important;
         pointer-events: auto !important;
     }
-    .st-key-folder-toggle { align-items: flex-end; }
     /* Title and folder button: a slim bar that sticks under the toolbar. */
     .stMainBlockContainer { padding-top: 3.9rem !important; }
     /* The style blocks themselves take no room (their rules still apply). */
@@ -127,9 +126,19 @@ st.markdown(
         border-bottom: 1px solid rgba(128, 128, 128, 0.2);
     }
     .st-key-app-header [data-testid="stHeaderActionElements"] { display: none; }
+    .st-key-app-header h1 { padding: 0.15rem 0 !important; }
+    /* A little wider than Streamlit's default column, like other chat apps. */
+    .stMainBlockContainer,
+    [data-testid="stBottomBlockContainer"] { max-width: 54rem !important; }
+    /* Bottom: chat box and model picker close together, little padding. */
+    [data-testid="stBottomBlockContainer"] {
+        padding-top: 0.5rem !important;
+        padding-bottom: 0.5rem !important;
+    }
+    [data-testid="stBottomBlockContainer"] [data-testid="stVerticalBlock"] { gap: 0.25rem !important; }
     .st-key-folder-toggle button { white-space: nowrap; }
     /* Model picker under the chat box, kept small like other chat apps. */
-    .st-key-model-picker { margin-top: -0.6rem; }
+    .st-key-model-picker { margin-top: 0; }
     .st-key-model-picker div[data-baseweb="select"] > div {
         border-color: transparent;
         background: transparent;
@@ -295,9 +304,11 @@ if providers.missing_credentials(providers.load_settings()):
 
 
 def render_sources(sources):
+    """One compact line under the answer, as in other chat apps."""
     if sources:
-        st.markdown("**Sources**")
-        st.markdown("\n".join(f"- `{source}`" for source in sources))
+        st.caption(
+            ":material/description: " + " · ".join(f"`{source}`" for source in sources),
+        )
 
 
 def load_conversations():
@@ -699,13 +710,18 @@ with st.container(key="app-header"):
 with title_column:
     st.title("Local RAG")
 with folder_column:
-    with st.container(key="folder-toggle"):
+    with st.container(
+        key="folder-toggle", horizontal=True, horizontal_alignment="right",
+        vertical_alignment="center", gap="small",
+    ):
+        # Filled at the end of the run, so an export includes the newest answer.
+        export_slot = st.empty()
         # A popover opens under its button and closes when clicked again or
         # when you click elsewhere, so the panel shows only when wanted.
         with st.popover(
             folder_name,
             icon=":material/folder:",
-            width=380,
+            width="content",
         ):
             folder_panel()
 if st.session_state.get("uploaded_files"):
@@ -826,15 +842,6 @@ if not st.session_state.messages:
             st.session_state.pending_question = example
             st.rerun()
 
-if st.session_state.get("messages"):
-    export_data = json.dumps(st.session_state.messages, indent=2)
-    st.download_button(
-        "Export conversation",
-        data=export_data,
-        file_name="local-rag-conversation.json",
-        mime="application/json",
-    )
-
 if st.session_state.get("pending_question"):
     pending_question = st.session_state.pop("pending_question")
     submit_question(pending_question)
@@ -845,3 +852,14 @@ with st.bottom:
 
 if question:
     submit_question(question)
+
+if st.session_state.get("messages"):
+    export_slot.download_button(
+        "",
+        icon=":material/download:",
+        help="Export this conversation (JSON)",
+        data=json.dumps(st.session_state.messages, indent=2),
+        file_name="local-rag-conversation.json",
+        mime="application/json",
+        key="export-conversation",
+    )
