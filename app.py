@@ -113,6 +113,25 @@ st.markdown(
         pointer-events: auto !important;
     }
     .st-key-folder-toggle { align-items: flex-end; }
+    /* Title and folder button: a slim bar that sticks under the toolbar. */
+    .stMainBlockContainer { padding-top: 3.9rem !important; }
+    /* The style blocks themselves take no room (their rules still apply). */
+    .stMainBlockContainer [data-testid="stElementContainer"]:has(style) { display: none; }
+    [data-testid="stLayoutWrapper"]:has(> .st-key-app-header) {
+        position: sticky;
+        top: 3.75rem;
+        z-index: 999;
+    }
+    .st-key-app-header {
+        padding: 0.3rem 0;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    }
+    .st-key-app-header h1 {
+        font-size: 1.5rem;
+        padding: 0;
+        line-height: 1.2;
+    }
+    .st-key-app-header [data-testid="stHeaderActionElements"] { display: none; }
     .st-key-folder-toggle button { white-space: nowrap; }
     /* Model picker under the chat box, kept small like other chat apps. */
     .st-key-model-picker { margin-top: -0.6rem; }
@@ -126,6 +145,13 @@ st.markdown(
     }
     </style>
     """,
+    unsafe_allow_html=True,
+)
+# The sticky title bar needs a solid background in the current theme, so
+# messages scrolling underneath don't show through.
+_page_background = "rgb(14, 17, 23)" if st.context.theme.type == "dark" else "white"
+st.markdown(
+    f"<style>.st-key-app-header {{ background: {_page_background}; }}</style>",
     unsafe_allow_html=True,
 )
 
@@ -672,7 +698,9 @@ def folder_panel():
 
 folder_name = os.path.basename(os.path.normpath(config.PROJECT_DIR)) or config.PROJECT_DIR
 
-title_column, folder_column = st.columns([0.6, 0.4], vertical_alignment="center")
+# A slim bar that stays at the top while the conversation scrolls.
+with st.container(key="app-header"):
+    title_column, folder_column = st.columns([0.6, 0.4], vertical_alignment="center")
 with title_column:
     st.title("Local RAG")
 with folder_column:
