@@ -1,0 +1,12 @@
+# State holds the secret values in plain text: never commit it.
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.auto.tfvars
+crash.log
+
+# Signing certificate (.p12) and App Store Connect key (.p8): never commit.
+secrets/
+*.p12
+*.p8

@@ -15,6 +15,7 @@ Streamlit and the native window both need the main thread, which is why they
 run in separate processes.
 """
 
+import json
 import os
 import socket
 import subprocess
@@ -95,10 +96,11 @@ def is_translocated(app_dir):
     return "/AppTranslocation/" in Path(app_dir).as_posix()
 
 
-def storage_dirs(app_dir=None):
+def storage_dirs(app_dir=None, documents_dir=None):
     """Return ``(data_dir, documents_dir)``.
 
-    The documents are the folder the app was placed in: the folder holding
+    ``documents_dir`` is the folder chosen in the app (installed mode). By
+    default the documents are the folder the app was placed in: the folder holding
     ``LocalRAG/`` (Windows, Linux) or ``LocalRAG.app`` (macOS), or holding the
     source checkout. Each such folder gets its own database in a hidden
     ``.localrag/`` folder inside it, so moving the folder keeps its index. A
@@ -108,8 +110,8 @@ def storage_dirs(app_dir=None):
     ``LOCAL_RAG_DOCUMENTS_DIR`` override either choice.
     """
     app_dir = Path(app_dir or application_dir())
-    documents_dir = app_dir.parent
-    if not is_frozen():
+    documents_dir = Path(documents_dir) if documents_dir else app_dir.parent
+    if not is_frozen() and documents_dir == app_dir.parent:
         data_dir = app_dir / "data"
     else:
         data_dir = documents_dir / DATA_FOLDER_NAME
@@ -127,6 +129,91 @@ def storage_dirs(app_dir=None):
     data_dir = Path(os.environ.get("LOCAL_RAG_DATA_DIR") or data_dir)
     documents_dir = Path(os.environ.get("LOCAL_RAG_DOCUMENTS_DIR") or documents_dir)
     return data_dir, documents_dir
+
+
+def install_roots():
+    """Folders apps are installed into, rather than placed next to documents."""
+    roots = [Path("/Applications")]
+    try:
+        roots.append(Path.home() / "Applications")
+    except RuntimeError:  # no home directory (e.g. HOME/USERPROFILE unset)
+        pass
+    if sys.platform == "win32":
+        for name in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+            if os.environ.get(name):
+                roots.append(Path(os.environ[name]))
+        if os.environ.get("LOCALAPPDATA"):
+            roots.append(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    return roots
+
+
+def is_installed(app_dir):
+    """True when the app is installed, not placed inside a documents folder.
+
+    That is the case in Applications (or Program Files), when it runs straight
+    from the mounted installer disk image, and when macOS runs a downloaded
+    copy from a temporary location (App Translocation). The folder around the
+    app then isn't the user's documents, so the user picks one instead.
+    """
+    if not is_frozen():
+        return False
+    app_dir = Path(app_dir)
+    if is_translocated(app_dir):
+        return True
+    parent = app_dir.parent
+    if any(parent == root for root in install_roots()):
+        return True
+    # Opened from the read-only .dmg before being dragged anywhere.
+    return parent.as_posix().startswith("/Volumes/") and not os.access(parent, os.W_OK)
+
+
+def user_config_dir():
+    import platformdirs
+
+    return Path(
+        os.environ.get("LOCAL_RAG_CONFIG_DIR")
+        or platformdirs.user_config_dir(APP_NAME, appauthor=False)
+    )
+
+
+def folder_settings_path():
+    return user_config_dir() / "folder.json"
+
+
+def saved_documents_dir():
+    """The folder last chosen in the installed app, if it still exists."""
+    try:
+        data = json.loads(folder_settings_path().read_text(encoding="utf-8"))
+        folder = Path(data["documents_dir"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return folder if folder.is_dir() else None
+
+
+def save_documents_dir(folder):
+    path = folder_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"documents_dir": str(folder)}, indent=2), encoding="utf-8"
+    )
+
+
+def initial_documents_dir(app_dir, folder_argument=None):
+    """Folder to open at start, or None when the user has to choose one."""
+    if folder_argument:
+        return Path(folder_argument).expanduser().resolve()
+    if os.environ.get("LOCAL_RAG_DOCUMENTS_DIR"):
+        return Path(os.environ["LOCAL_RAG_DOCUMENTS_DIR"])
+    if is_installed(app_dir):
+        return saved_documents_dir()
+    return Path(app_dir).parent
+
+
+def window_title(documents_dir):
+    if not documents_dir:
+        return WINDOW_TITLE
+    name = Path(documents_dir).name or str(documents_dir)
+    return f"{WINDOW_TITLE} \u2014 {name}"
 
 
 def open_folder(path):
@@ -189,7 +276,7 @@ def run_server(port):
     bootstrap.run(str(app_script_path()), False, [], options)
 
 
-def start_server(port, log_path):
+def start_server(port, log_path, env=None):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_file = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 - lives with the process
     creationflags = 0
@@ -200,7 +287,7 @@ def start_server(port, log_path):
         stdin=subprocess.PIPE,
         stdout=log_file,
         stderr=subprocess.STDOUT,
-        env=os.environ.copy(),
+        env=env if env is not None else os.environ.copy(),
         creationflags=creationflags,
     )
 
@@ -222,7 +309,7 @@ def wait_until_ready(url, process, timeout=STARTUP_TIMEOUT_SECONDS):
 
 
 def stop_server(process):
-    if process.poll() is not None:
+    if process is None or process.poll() is not None:
         return
     try:
         if process.stdin:
@@ -233,13 +320,57 @@ def stop_server(process):
         process.kill()
 
 
+class Session:
+    """The Streamlit server for one documents folder; restarted to switch."""
+
+    def __init__(self, app_dir):
+        self.app_dir = Path(app_dir)
+        self.process = None
+        self.url = None
+        self.data_dir = None
+        self.documents_dir = None
+        self.log_path = None
+
+    def start(self, documents_dir):
+        self.stop()
+        self.data_dir, self.documents_dir = storage_dirs(self.app_dir, documents_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.documents_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["LOCAL_RAG_APP_DIR"] = str(self.app_dir)
+        env["LOCAL_RAG_DATA_DIR"] = str(self.data_dir)
+        env["LOCAL_RAG_DOCUMENTS_DIR"] = str(self.documents_dir)
+        port = free_port()
+        self.url = f"http://127.0.0.1:{port}"
+        self.log_path = self.data_dir / "server.log"
+        self.process = start_server(port, self.log_path, env)
+
+    def stop(self):
+        stop_server(self.process)
+        self.process = None
+
+
 # --- Window ------------------------------------------------------------------
 
-LOADING_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+PAGE_STYLE = """<style>
 body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
-font:15px -apple-system,Segoe UI,Roboto,sans-serif;background:#fff;color:#333}
+font:15px -apple-system,Segoe UI,Roboto,sans-serif;background:#fff;color:#333;
+text-align:center;padding:0 2rem;box-sizing:border-box}
 @media (prefers-color-scheme:dark){body{background:#0e1117;color:#ddd}}
-</style></head><body><p>Starting Local RAG&hellip;</p></body></html>"""
+</style>"""
+
+LOADING_HTML = """<!doctype html><html><head><meta charset="utf-8">""" + PAGE_STYLE + """
+</head><body><p>Starting Local RAG&hellip;</p></body></html>"""
+
+CHOOSE_HTML = """<!doctype html><html><head><meta charset="utf-8">""" + PAGE_STYLE + """
+</head><body><div><h2>Choose a folder to chat with</h2>
+<p>Local RAG indexes the documents in one folder. You can switch later from
+the <b>Local RAG &rarr; Choose folder&hellip;</b> menu.</p></div></body></html>"""
+
+NO_FOLDER_HTML = """<!doctype html><html><head><meta charset="utf-8">""" + PAGE_STYLE + """
+</head><body><div><h2>No folder chosen</h2>
+<p>Use <b>Local RAG &rarr; Choose folder&hellip;</b> to pick the folder with
+your documents.</p></div></body></html>"""
 
 ERROR_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
 body{{margin:2rem;font:15px -apple-system,Segoe UI,Roboto,sans-serif}}
@@ -249,72 +380,129 @@ code{{word-break:break-all}}</style></head><body>
 <p><code>{log}</code></p></body></html>"""
 
 
-TRANSLOCATED_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:2rem;font:15px -apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
-</style></head><body>
-<h2>Move Local RAG into the folder you want to chat with</h2>
-<p>Local RAG reads the documents in the folder it is in. macOS is running it
-from a temporary read-only copy, so it can't see that folder.</p>
-<p>Quit, then in Finder drag <b>LocalRAG.app</b> into your documents folder
-and open it from there.</p></body></html>"""
+def ask_for_folder(window, start_dir=None):
+    """Show the native folder picker. Returns a Path, or None if cancelled."""
+    import webview
+
+    folder_dialog = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+    if folder_dialog is None:
+        folder_dialog = webview.FOLDER_DIALOG
+    start_dir = Path(start_dir) if start_dir else Path.home() / "Documents"
+    if not start_dir.is_dir():
+        start_dir = Path.home()
+    result = window.create_file_dialog(folder_dialog, directory=str(start_dir))
+    if not result:
+        return None
+    chosen = result if isinstance(result, str) else result[0]
+    return Path(chosen)
 
 
-def show_message(html):
-    """Show a one-off message window (used before any server starts)."""
-    try:
-        import webview
-    except ImportError:
-        print("Move LocalRAG.app into the folder to index and open it from there.",
-              file=sys.stderr)
-        return
-    webview.create_window(WINDOW_TITLE, html=html, width=640, height=360)
-    webview.start()
-
-
-def run_window(url, process, data_dir, documents_dir, log_path):
+def run_window(session, documents_dir, remember_choice):
     try:
         import webview
         from webview.menu import Menu, MenuAction
     except ImportError:
-        return run_in_browser(url, process, log_path)
+        if documents_dir is None:
+            print("Choose a folder with --folder PATH.", file=sys.stderr)
+            return None
+        session.start(documents_dir)
+        return run_in_browser(session)
 
     window = webview.create_window(
-        WINDOW_TITLE, html=LOADING_HTML, width=1200, height=820, min_size=(720, 520)
+        window_title(documents_dir),
+        html=LOADING_HTML if documents_dir else CHOOSE_HTML,
+        width=1200,
+        height=820,
+        min_size=(720, 520),
     )
+    switching = threading.Lock()
 
-    def show_app():
-        if wait_until_ready(url, process):
-            window.load_url(url)
+    def open_documents(folder):
+        with switching:
+            window.load_html(LOADING_HTML)
+            session.start(folder)
+            window.set_title(window_title(session.documents_dir))
+            if wait_until_ready(session.url, session.process):
+                window.load_url(session.url)
+            else:
+                window.load_html(ERROR_HTML.format(log=session.log_path))
+
+    def choose_folder():
+        folder = ask_for_folder(window, session.documents_dir)
+        if folder is None:
+            if session.process is None:
+                window.load_html(NO_FOLDER_HTML)
+            return
+        if remember_choice:
+            save_documents_dir(folder)
+        if folder != session.documents_dir:
+            open_documents(folder)
+
+    def on_start():
+        if documents_dir is None:
+            choose_folder()
         else:
-            window.load_html(ERROR_HTML.format(log=log_path))
+            open_documents(documents_dir)
+
+    def in_background(action):
+        # Menu actions must not block the UI thread while the server starts.
+        return lambda: threading.Thread(target=action, daemon=True).start()
+
+    def open_current(attribute):
+        def action():
+            folder = getattr(session, attribute)
+            if folder:
+                open_folder(folder)
+        return action
+
+    def open_in_browser():
+        if session.url:
+            webbrowser.open(session.url)
 
     menu = [
         Menu(
             "Local RAG",
             [
-                MenuAction("Open indexed folder", lambda: open_folder(documents_dir)),
-                MenuAction("Open data folder", lambda: open_folder(data_dir)),
-                MenuAction("Open in browser", lambda: webbrowser.open(url)),
+                MenuAction("Choose folder…", in_background(choose_folder)),
+                MenuAction("Show folder in Finder" if sys.platform == "darwin"
+                           else "Open indexed folder", open_current("documents_dir")),
+                MenuAction("Open data folder", open_current("data_dir")),
+                MenuAction("Open in browser", open_in_browser),
             ],
         )
     ]
     try:
-        webview.start(show_app, menu=menu)
+        webview.start(on_start, menu=menu)
     except Exception as error:  # no usable GUI backend (e.g. missing Qt/GTK libs)
         print(f"Native window unavailable ({error}); using the browser.", file=sys.stderr)
-        run_in_browser(url, process, log_path)
+        if session.process is None:
+            if documents_dir is None:
+                print("Choose a folder with --folder PATH.", file=sys.stderr)
+                return None
+            session.start(documents_dir)
+        run_in_browser(session)
+    return None
 
 
-def run_in_browser(url, process, log_path):
-    if not wait_until_ready(url, process):
-        print(f"Local RAG could not start. See {log_path}", file=sys.stderr)
+def run_in_browser(session):
+    if not wait_until_ready(session.url, session.process):
+        print(f"Local RAG could not start. See {session.log_path}", file=sys.stderr)
         return
-    print(f"Local RAG is running at {url} - press Ctrl+C to stop.")
-    webbrowser.open(url)
+    print(f"Local RAG is running at {session.url} for {session.documents_dir}"
+          " - press Ctrl+C to stop.")
+    webbrowser.open(session.url)
     try:
-        process.wait()
+        session.process.wait()
     except KeyboardInterrupt:
         pass
+
+
+def folder_argument(argv):
+    if "--folder" in argv:
+        index = argv.index("--folder")
+        if index + 1 < len(argv):
+            return argv[index + 1]
+    return None
 
 
 def main(argv=None):
@@ -323,27 +511,21 @@ def main(argv=None):
         return run_server(int(argv[1]))
 
     app_dir = application_dir()
-    if is_translocated(app_dir):
-        return show_message(TRANSLOCATED_HTML)
-
-    data_dir, documents_dir = storage_dirs(app_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    documents_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["LOCAL_RAG_APP_DIR"] = str(app_dir)
-    os.environ["LOCAL_RAG_DATA_DIR"] = str(data_dir)
-    os.environ["LOCAL_RAG_DOCUMENTS_DIR"] = str(documents_dir)
-
-    port = free_port()
-    url = f"http://127.0.0.1:{port}"
-    log_path = data_dir / "server.log"
-    process = start_server(port, log_path)
+    installed = is_installed(app_dir)
+    documents_dir = initial_documents_dir(app_dir, folder_argument(argv))
+    session = Session(app_dir)
     try:
         if "--browser" in argv:
-            run_in_browser(url, process, log_path)
+            if documents_dir is None:
+                print("Choose a folder with --folder PATH.", file=sys.stderr)
+                return None
+            session.start(documents_dir)
+            run_in_browser(session)
         else:
-            run_window(url, process, data_dir, documents_dir, log_path)
+            run_window(session, documents_dir, remember_choice=installed)
     finally:
-        stop_server(process)
+        session.stop()
+    return None
 
 
 if __name__ == "__main__":

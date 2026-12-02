@@ -14,6 +14,17 @@ All notable changes to this project are documented here. The format follows
 - Offline mode: choose "On this computer (Ollama, LM Studio)" as the chat
   provider to answer with a local model. With on-device embeddings too, no
   document or question leaves the computer and no key is needed.
+- macOS installer: a `.dmg` to drag Local RAG into Applications. An installed
+  app asks which folder to chat with, remembers it, and can switch folders
+  from the **Local RAG → Choose folder…** menu. Copying the app into a folder
+  still indexes that folder.
+- The window title shows the name of the folder being indexed.
+
+### Changed
+- An app opened straight from Downloads (App Translocation) asks for a
+  folder instead of showing an error.
+- The macOS release is signed with a Developer ID and notarized by Apple,
+  so macOS no longer blocks it with "Apple could not verify…".
 
 ## [0.1.0] - 2026-12-01
 
