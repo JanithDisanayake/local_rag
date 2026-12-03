@@ -134,5 +134,109 @@ class IndexerTests(unittest.TestCase):
             os.unlink(path)
 
 
+class ReadFileFormatTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
+    def path(self, name):
+        return os.path.join(self.folder.name, name)
+
+    def write(self, name, text):
+        with open(self.path(name), "w", encoding="utf-8") as file:
+            file.write(text)
+        return self.path(name)
+
+    def test_code_and_data_files_are_read_as_text(self):
+        for name in ("settings.json", "deploy.yaml", "main.py", "query.sql"):
+            self.assertEqual(read_file(self.write(name, "content of " + name)), "content of " + name)
+
+    def test_csv_and_tsv_rows_become_lines(self):
+        self.assertEqual(read_file(self.write("a.csv", "name,role\nAda,engineer\n,\n")),
+                         "name | role\nAda | engineer")
+        self.assertEqual(read_file(self.write("a.tsv", "name\trole\nAda\tengineer\n")),
+                         "name | role\nAda | engineer")
+
+    def test_docx_reads_paragraphs_and_tables_in_order(self):
+        import docx
+        document = docx.Document()
+        document.add_paragraph("Before the table")
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).text, table.cell(0, 1).text = "Budget", "1200"
+        document.add_paragraph("After the table")
+        document.save(self.path("a.docx"))
+
+        self.assertEqual(read_file(self.path("a.docx")),
+                         "Before the table\n\nBudget | 1200\n\nAfter the table")
+
+    def test_xlsx_reads_every_sheet_with_its_name(self):
+        import openpyxl
+        workbook = openpyxl.Workbook()
+        workbook.active.title = "Costs"
+        workbook.active.append(["Item", "Price"])
+        workbook.active.append(["Laptop", 950])
+        workbook.create_sheet("Empty")
+        workbook.create_sheet("Notes").append(["Ship in March"])
+        workbook.save(self.path("a.xlsx"))
+
+        self.assertEqual(read_file(self.path("a.xlsx")),
+                         "Sheet: Costs\nItem | Price\nLaptop | 950\n\nSheet: Notes\nShip in March")
+
+    def test_pptx_reads_slide_text_and_notes(self):
+        import pptx
+        presentation = pptx.Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+        slide.shapes.title.text = "Roadmap"
+        slide.placeholders[1].text = "Offline mode"
+        slide.notes_slide.notes_text_frame.text = "Mention the March date"
+        presentation.save(self.path("a.pptx"))
+
+        content = read_file(self.path("a.pptx"))
+        self.assertTrue(content.startswith("Slide 1\n"))
+        for text in ("Roadmap", "Offline mode", "Notes: Mention the March date"):
+            self.assertIn(text, content)
+
+    def test_rtf_is_converted_to_plain_text(self):
+        path = self.write("a.rtf", r"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0 Hello \b bold\b0  world\par}")
+        self.assertEqual(read_file(path).strip(), "Hello bold world")
+
+    def test_odt_reads_headings_and_paragraphs(self):
+        import zipfile
+        content = (
+            '<office:document-content'
+            ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+            ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+            "<office:body><office:text>"
+            "<text:h>Minutes</text:h><text:p>Agreed the <text:span>budget</text:span></text:p>"
+            "</office:text></office:body></office:document-content>"
+        )
+        with zipfile.ZipFile(self.path("a.odt"), "w") as archive:
+            archive.writestr("content.xml", content)
+
+        self.assertEqual(read_file(self.path("a.odt")), "Minutes\nAgreed the budget")
+
+    def test_build_index_skips_a_damaged_file_and_keeps_going(self):
+        self.write("broken.xlsx", "not really a spreadsheet")
+        self.write("notes.md", "fine")
+        added = []
+
+        class Store:
+            def get(self, include=None):
+                return {"ids": [], "metadatas": []}
+
+            def delete(self, ids):
+                pass
+
+            def add_documents(self, documents, ids):
+                added.extend(document.metadata["source"] for document in documents)
+
+        with patch.object(config, "PROJECT_DIR", self.folder.name), patch.object(
+            config, "INDEX_STATUS_PATH", self.path("status.json")
+        ), patch("builtins.print"):
+            build_index(Store())
+
+        self.assertEqual(added, ["notes.md"])
+
+
 if __name__ == "__main__":
     unittest.main()
