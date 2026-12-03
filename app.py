@@ -200,7 +200,7 @@ def provider_panel(prefix, problem=None):
     )
     # Day to day, the model is changed next to the chat box. A model is asked
     # for here only on first setup or when switching to another provider.
-    if prefix == "setup" or provider_id != settings.chat_provider:
+    if prefix in ("setup", "first-index") or provider_id != settings.chat_provider:
         models = cached_chat_models(provider_id, credentials_fingerprint(provider_id))
         if current_model and current_model not in models:
             models = [current_model, *models]
@@ -418,7 +418,58 @@ def run_sync_command(command):
 refresh_requested = st.session_state.pop("refresh_index_requested", False)
 
 
+def first_index_page(settings):
+    """Shown before a folder's first index, so nothing is sent unannounced.
+
+    The setup page only appears when a key is missing; with keys already
+    saved (an earlier install, or keys in the environment), this is where
+    the person sees which services will read their documents.
+    """
+    st.title("Local RAG")
+    st.write(
+        "Before you can ask questions, Local RAG builds a search index of the "
+        f"documents in `{config.PROJECT_DIR}`."
+    )
+    destination = providers.indexing_destination(settings.embedding)
+    if destination:
+        st.warning(
+            f"Indexing sends the text of these documents to **{destination}** "
+            "to make them searchable.",
+            icon=":material/cloud_upload:",
+        )
+    else:
+        st.success(
+            "Indexing runs on this computer: your documents are not sent anywhere. "
+            "The first index downloads the small search model once (about 80 MB).",
+            icon=":material/lock:",
+        )
+    chat = providers.PROVIDERS[settings.chat_provider]
+    if settings.chat_provider == providers.LOCAL_CHAT:
+        st.write(
+            f"Questions are answered by **{settings.chat_model_or_default}** on this computer."
+        )
+    else:
+        st.write(
+            f"Questions, with the passages found for them, go to **{chat.label}** "
+            f"(`{settings.chat_model_or_default}`)."
+        )
+
+    if st.button("Start indexing", type="primary", use_container_width=True):
+        providers.confirm_indexing(config.PROJECT_DIR, settings.embedding)
+        st.rerun()
+    with st.expander("Use a different AI service", icon=":material/tune:"):
+        provider_panel("first-index")
+    st.stop()
+
+
 def ensure_index(refresh=False):
+    if not refresh:
+        settings = providers.load_settings()
+        if not providers.indexing_confirmed(config.PROJECT_DIR, settings.embedding):
+            if not get_vectorstore(settings).get(limit=1)["ids"]:
+                first_index_page(settings)
+            # An index built before this question existed counts as an answer.
+            providers.confirm_indexing(config.PROJECT_DIR, settings.embedding)
     vectorstore = get_vectorstore()
     if refresh or not vectorstore.get()["ids"]:
         message = "Refreshing index..." if refresh else "Building index from this project's files..."

@@ -16,8 +16,10 @@ or LM Studio: then nothing leaves your machine.
 gives an AI service access to your folder. Text is sent only to the
 providers you choose: document chunks to the embeddings provider while
 indexing (nothing, if you pick the on-device embeddings), and the passages
-relevant to each question to the chat provider. Review your provider's data
-policy before indexing sensitive content. In offline mode (see below), both
+relevant to each question to the chat provider. Before a folder's first index,
+the app shows which services these are and waits for you to start, even when
+keys are already saved. Review your provider's data policy before indexing
+sensitive content. In offline mode (see below), both
 happen on your computer and nothing is sent anywhere.
 
 Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the

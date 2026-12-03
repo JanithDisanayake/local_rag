@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
   models from a picker under the chat box, as in other chat apps.
 
 ### Added
+- Before a folder's first index, the app shows which services will read the
+  documents and answer questions, and waits for **Start indexing**. It used to
+  start right away when keys were already saved.
 - Offline mode: choose "On this computer (Ollama, LM Studio)" as the chat
   provider to answer with a local model. With on-device embeddings too, no
   document or question leaves the computer and no key is needed.
