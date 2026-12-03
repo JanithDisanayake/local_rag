@@ -20,8 +20,17 @@ relevant to each question to the chat provider. Review your provider's data
 policy before indexing sensitive content. In offline mode (see below), both
 happen on your computer and nothing is sent anywhere.
 
-Supports `.html`, `.htm`, `.txt`, `.md`, `.pdf`, `.docx` anywhere in the
-project, recursively.
+Reads these files anywhere in the folder, recursively:
+
+- Documents: `.pdf`, `.docx` (with tables), `.rtf`, `.odt`, `.txt`, `.md`, `.html`
+- Spreadsheets: `.xlsx`, `.ods`, `.csv`, `.tsv`
+- Slides: `.pptx` (with speaker notes), `.odp`
+- Data and code: `.json`, `.yaml`, `.xml`, `.toml`, `.ini`, `.log`, `.sql`,
+  `.py`, `.js`, `.ts`, `.java`, `.go`, `.sh` and other common source files
+
+Not read: images and scanned PDFs (no OCR), audio and video, old binary
+`.doc`/`.xls`/`.ppt` files, and archives. A file that can't be opened is
+skipped and the rest of the folder is still indexed.
 
 ## Desktop app (Windows, macOS, Linux)
 

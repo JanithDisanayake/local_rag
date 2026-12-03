@@ -6,14 +6,21 @@ Used by both ingest.py (manual re-index) and chat.py/app.py
 (auto-index on first run).
 """
 
+import csv
 import hashlib
 import json
 import os
+import zipfile
 from datetime import datetime, timezone
+from xml.etree import ElementTree
+
 from pypdf import PdfReader
 import docx
+import openpyxl
+import pptx
 from bs4 import BeautifulSoup
 from langchain_core.documents import Document
+from striprtf.striprtf import rtf_to_text
 
 import config
 
@@ -29,8 +36,22 @@ EXCLUDE_FILES = {
     "launcher.py",
 }
 
+# Files that are already plain text: prose, data, config and source code.
+TEXT_EXTENSIONS = (
+    ".txt", ".md", ".markdown", ".rst", ".log",
+    ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml",
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".scss", ".java", ".kt", ".swift",
+    ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".sql",
+    ".r", ".tex",
+)
+
+# OpenDocument files (LibreOffice text, spreadsheet, presentation).
+ODF_EXTENSIONS = (".odt", ".ods", ".odp")
+
 # File types read_file() understands (also what the app's uploader accepts).
-SUPPORTED_EXTENSIONS = (".txt", ".md", ".html", ".htm", ".pdf", ".docx")
+SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS + ODF_EXTENSIONS + (
+    ".html", ".htm", ".pdf", ".docx", ".xlsx", ".csv", ".tsv", ".pptx", ".rtf",
+)
 
 
 def _skipped_dirs():
@@ -61,7 +82,7 @@ def read_file(path):
     """Return the plain text of one file, or None if the type isn't supported."""
     ext = os.path.splitext(path)[1].lower()
 
-    if ext in (".txt", ".md"):
+    if ext in TEXT_EXTENSIONS:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             return f.read()
 
@@ -89,10 +110,91 @@ def read_file(path):
         return "\n\n".join(page.extract_text() or "" for page in reader.pages)
 
     if ext == ".docx":
-        d = docx.Document(path)
-        return "\n\n".join(p.text for p in d.paragraphs if p.text.strip())
+        return _read_docx(path)
+
+    if ext in (".csv", ".tsv"):
+        with open(path, "r", encoding="utf-8-sig", errors="ignore", newline="") as f:
+            rows = csv.reader(f, delimiter="\t" if ext == ".tsv" else ",")
+            return "\n".join(_row_text(row) for row in rows if any(c.strip() for c in row))
+
+    if ext == ".xlsx":
+        return _read_xlsx(path)
+
+    if ext == ".pptx":
+        return _read_pptx(path)
+
+    if ext == ".rtf":
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return rtf_to_text(f.read(), errors="ignore")
+
+    if ext in ODF_EXTENSIONS:
+        return _read_odf(path)
 
     return None
+
+
+def _row_text(cells):
+    """One table row as a line of text, empty cells dropped."""
+    return " | ".join(str(c).strip() for c in cells if c is not None and str(c).strip())
+
+
+def _read_docx(path):
+    """Paragraphs and table rows, in the order they appear in the document."""
+    parts = []
+    for block in docx.Document(path).iter_inner_content():
+        if isinstance(block, docx.table.Table):
+            parts.extend(_row_text(c.text for c in row.cells) for row in block.rows)
+        else:
+            parts.append(block.text)
+    return "\n\n".join(p for p in parts if p.strip())
+
+
+def _read_xlsx(path):
+    """Every sheet's rows, with the sheet name above them. Formulas give their last value."""
+    workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheets = []
+        for sheet in workbook.worksheets:
+            rows = [_row_text(row) for row in sheet.iter_rows(values_only=True)]
+            rows = [row for row in rows if row]
+            if rows:
+                sheets.append(f"Sheet: {sheet.title}\n" + "\n".join(rows))
+        return "\n\n".join(sheets)
+    finally:
+        workbook.close()
+
+
+def _read_pptx(path):
+    """Text, tables and speaker notes from each slide."""
+    slides = []
+    for number, slide in enumerate(pptx.Presentation(path).slides, start=1):
+        lines = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                lines.append(shape.text_frame.text)
+            elif shape.has_table:
+                lines.extend(_row_text(c.text for c in row.cells) for row in shape.table.rows)
+        if slide.has_notes_slide:
+            lines.append("Notes: " + slide.notes_slide.notes_text_frame.text)
+        text = "\n".join(line for line in lines if line.strip())
+        if text:
+            slides.append(f"Slide {number}\n{text}")
+    return "\n\n".join(slides)
+
+
+_ODF_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+
+
+def _read_odf(path):
+    """Headings and paragraphs (including table cells) from an OpenDocument file."""
+    with zipfile.ZipFile(path) as archive:
+        root = ElementTree.fromstring(archive.read("content.xml"))
+    parts = [
+        "".join(element.itertext())
+        for element in root.iter()
+        if element.tag in (_ODF_TEXT + "p", _ODF_TEXT + "h")
+    ]
+    return "\n".join(p for p in parts if p.strip())
 
 
 def chunk(text):
@@ -146,7 +248,11 @@ def build_index(vectorstore):
                 continue
 
             path = os.path.join(root, filename)
-            text = read_file(path)
+            try:
+                text = read_file(path)
+            except Exception as error:  # a damaged or locked file shouldn't stop the index
+                print(f"Skipped {os.path.relpath(path, config.PROJECT_DIR)}: {error}")
+                continue
             if text is None:
                 continue  # unsupported file type
 

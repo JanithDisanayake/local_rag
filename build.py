@@ -63,6 +63,7 @@ COLLECT_ALL = [
     "onnxruntime",
     "tokenizers",
     "webview",
+    "pptx",
 ]
 
 # Packages that only need their dist-info metadata (read via importlib.metadata).

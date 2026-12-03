@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
   models from a picker under the chat box, as in other chat apps.
 
 ### Added
+- Index more file types: spreadsheets (`.xlsx`, `.ods`, `.csv`, `.tsv`), slides
+  (`.pptx`, `.odp`), `.rtf` and `.odt` documents, tables in `.docx`, and
+  plain-text data and code files (`.json`, `.yaml`, `.py`, `.sql`, ...). A
+  damaged file is skipped instead of stopping the index.
 - Offline mode: choose "On this computer (Ollama, LM Studio)" as the chat
   provider to answer with a local model. With on-device embeddings too, no
   document or question leaves the computer and no key is needed.
