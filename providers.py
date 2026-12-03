@@ -164,12 +164,23 @@ def default_embedding_for(provider_id):
     return LOCAL_EMBEDDING
 
 
-def load_settings():
+def _read_settings_file():
     try:
         with open(config.SETTINGS_PATH, "r", encoding="utf-8") as file:
             data = json.load(file)
     except (OSError, json.JSONDecodeError):
-        data = {}
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_settings_file(data):
+    os.makedirs(os.path.dirname(config.SETTINGS_PATH), exist_ok=True)
+    with open(config.SETTINGS_PATH, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
+
+
+def load_settings():
+    data = _read_settings_file()
     settings = Settings(
         chat_provider=data.get("chat_provider", "roar"),
         chat_model=data.get("chat_model", ""),
@@ -183,14 +194,49 @@ def load_settings():
 
 
 def save_settings(settings):
-    os.makedirs(os.path.dirname(config.SETTINGS_PATH), exist_ok=True)
-    data = {
-        "chat_provider": settings.chat_provider,
-        "chat_model": settings.chat_model,
-        "embedding": settings.embedding,
-    }
-    with open(config.SETTINGS_PATH, "w", encoding="utf-8") as file:
-        json.dump(data, file, indent=2)
+    data = _read_settings_file()   # keeps other keys, such as indexing_confirmed
+    data.update(
+        chat_provider=settings.chat_provider,
+        chat_model=settings.chat_model,
+        embedding=settings.embedding,
+    )
+    _write_settings_file(data)
+
+
+# The first index of a folder is only built after the person has seen which
+# service reads the documents (see app.py). Remembered per folder and
+# embedding model, since a new embedding model may send text somewhere else.
+_INDEXING_CONFIRMED = "indexing_confirmed"
+
+
+def _folder_key(folder):
+    return os.path.realpath(folder)
+
+
+def indexing_confirmed(folder, embedding):
+    confirmed = _read_settings_file().get(_INDEXING_CONFIRMED, {})
+    if not isinstance(confirmed, dict):
+        return False
+    return embedding in confirmed.get(_folder_key(folder), [])
+
+
+def confirm_indexing(folder, embedding):
+    data = _read_settings_file()
+    confirmed = data.get(_INDEXING_CONFIRMED)
+    if not isinstance(confirmed, dict):
+        confirmed = {}
+    embeddings = confirmed.setdefault(_folder_key(folder), [])
+    if embedding not in embeddings:
+        embeddings.append(embedding)
+    data[_INDEXING_CONFIRMED] = confirmed
+    _write_settings_file(data)
+
+
+def indexing_destination(embedding):
+    """Who reads the documents while indexing, as shown to the person."""
+    if embedding == LOCAL_EMBEDDING:
+        return None
+    return embedding_choices().get(embedding, embedding)
 
 
 def save_credentials(values):

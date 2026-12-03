@@ -39,6 +39,37 @@ class SettingsTests(unittest.TestCase):
             ("anthropic", "claude-sonnet-5-5", "local"),
         )
 
+    def test_indexing_is_unconfirmed_until_confirmed(self):
+        folder = self.directory.name
+
+        self.assertFalse(providers.indexing_confirmed(folder, "local"))
+        providers.confirm_indexing(folder, "local")
+
+        self.assertTrue(providers.indexing_confirmed(folder, "local"))
+
+    def test_indexing_confirmation_is_per_folder_and_embedding(self):
+        other = os.path.join(self.directory.name, "other")
+        providers.confirm_indexing(self.directory.name, "local")
+
+        self.assertFalse(
+            providers.indexing_confirmed(self.directory.name, "roar:text-embedding-3-small")
+        )
+        self.assertFalse(providers.indexing_confirmed(other, "local"))
+
+    def test_saving_settings_keeps_indexing_confirmations(self):
+        providers.confirm_indexing(self.directory.name, "local")
+        providers.save_settings(providers.Settings("anthropic", "claude-opus-5-5", "local"))
+
+        self.assertTrue(providers.indexing_confirmed(self.directory.name, "local"))
+        self.assertEqual(providers.load_settings().chat_provider, "anthropic")
+
+    def test_indexing_destination_names_cloud_embeddings_only(self):
+        self.assertIsNone(providers.indexing_destination(providers.LOCAL_EMBEDDING))
+        self.assertEqual(
+            providers.indexing_destination("roar:text-embedding-3-small"),
+            "Roar AI · text-embedding-3-small",
+        )
+
     def test_claude_defaults_to_local_embeddings(self):
         self.assertEqual(providers.default_embedding_for("anthropic"), "local")
 
