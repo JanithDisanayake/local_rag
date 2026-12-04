@@ -128,6 +128,14 @@ class IngestAndSearchTests(ServiceTestCase):
         self.assertEqual(chunks[0]["chapter"], "Chapter 1 Plants")
         self.assertTrue(chunks[0]["content"].startswith("[Biology › Chapter 1 Plants]\n"))
 
+    def test_ingest_reports_each_stage_before_the_result(self):
+        self.ingest("esoft", 12, "Chapter 1 Plants\n" + LONG, title="Biology")
+        steps = [c.get("stage") for c in self.callbacks if c["status"] == "Processing"]
+        self.assertEqual(steps, ["downloading", "reading", "chunking", "embedding"])
+        embedding = [c for c in self.callbacks if c.get("stage") == "embedding"][0]
+        self.assertEqual(embedding["chunks"], self.callbacks[-1]["chunks"])
+        self.assertEqual(self.callbacks[-1]["status"], "Processed")
+
     def test_search_never_crosses_tenants_or_unlisted_versions(self):
         self.ingest("esoft", 1, LONG)
         self.ingest("other-org", 2, LONG)

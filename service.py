@@ -225,6 +225,11 @@ def _callback(req: IngestRequest, payload):
         log.error("callback failed for %s/%s: %s", req.tenant, req.versionId, error)
 
 
+def _stage(req: IngestRequest, stage, **counts):
+    """Tell the portal which step this version has reached, so it can show progress."""
+    _callback(req, {"status": "Processing", "stage": stage, **counts})
+
+
 def label_chunks(chunks, title, paged):
     """Start each chunk with its document title and section, so a passage like
     "Step 3: Do" is still found by a question about that document ("Session 5").
@@ -242,7 +247,9 @@ def process(req: IngestRequest):
     """Download, read, chunk, embed and store one document version, then report back."""
     tenant, version_id = req.tenant, str(req.versionId)
     try:
+        _stage(req, "downloading")
         data, extension = _download(req)
+        _stage(req, "reading")
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "document" + extension)
             with open(path, "wb") as file:
@@ -258,8 +265,10 @@ def process(req: IngestRequest):
                             "preview": "", "error": "Very little text found: this looks like a scanned document."})
             return
 
+        _stage(req, "chunking", pages=len(pages))
         chunks = indexer.chunk_pages(pages, markdown=extension == ".md")
         label_chunks(chunks, req.title, paged=extension == ".pdf")
+        _stage(req, "embedding", pages=len(pages), chunks=len(chunks))
         metadata = {
             "tenant": tenant, "version_id": version_id,
             "resource_id": None if req.resourceId is None else str(req.resourceId),
@@ -269,6 +278,7 @@ def process(req: IngestRequest):
         ids = indexer.index_document(store, chunks, metadata)
         remote = hosted()
         if remote is not None:
+            _stage(req, "saving", pages=len(pages), chunks=len(ids))
             remote.delete(tenant, version_id)
             remote.push(store._collection, ids)
 
