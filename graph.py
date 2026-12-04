@@ -19,7 +19,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 import config
 import providers
-from vectorstore import get_vectorstore
+from vectorstore import search
 
 
 class RAGState(TypedDict):
@@ -31,7 +31,7 @@ class RAGState(TypedDict):
 def retrieve(state: RAGState):
     """Look up the latest question in the vector store."""
     question = state["messages"][-1].content
-    docs = get_vectorstore().similarity_search(question, k=config.TOP_K)
+    docs = search(question, config.TOP_K)
 
     if not docs:
         return {"context": "No relevant information found in this project.", "sources": []}
