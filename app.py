@@ -822,40 +822,49 @@ def submit_question(question):
     save_conversations(st.session_state.conversation_history)
     save_conversation_updated(st.session_state.conversation_updated)
 
-for message_index, msg in enumerate(st.session_state.messages):
-    with st.chat_message(msg["role"]):
-        if msg.get("retry_question"):
-            st.error(msg["content"])
-            if st.button("Retry", key=f"retry-{message_index}"):
-                st.session_state.pending_question = msg["retry_question"]
-                st.session_state.messages.pop(message_index)
-                st.rerun()
-        else:
-            st.write(msg["content"])
-            render_sources(msg.get("sources", []))
-
-if not st.session_state.messages:
-    st.write("Ask about the project's files to get started.")
-    st.caption("Try one of these")
-    for example in (
-        "What does this project do?",
-        "Where is the main entry point?",
-        "How is the project structured?",
-    ):
-        if st.button(example, key=f"example-{example}", use_container_width=True):
-            st.session_state.pending_question = example
-            st.rerun()
-
-if st.session_state.get("pending_question"):
-    pending_question = st.session_state.pop("pending_question")
-    submit_question(pending_question)
-
 with st.bottom:
     question = st.chat_input("Ask something about this project...")
     model_picker()
 
-if question:
-    submit_question(question)
+pending_question = question or st.session_state.pop("pending_question", None)
+
+# Streamlit keeps the previous run's elements on screen, greyed out and marked
+# data-stale, until this run replaces them. submit_question blocks while the
+# model answers, so the old chat would linger under the spinner: while a reply
+# is pending, hide the chat area's stale elements. Ordinary reruns keep them,
+# so the history doesn't flicker.
+if pending_question:
+    st.markdown(
+        '<style>.st-key-chat-area [data-stale="true"] { display: none; }</style>',
+        unsafe_allow_html=True,
+    )
+with st.container(key="chat-area"):
+    for message_index, msg in enumerate(st.session_state.messages):
+        with st.chat_message(msg["role"]):
+            if msg.get("retry_question"):
+                st.error(msg["content"])
+                if st.button("Retry", key=f"retry-{message_index}"):
+                    st.session_state.pending_question = msg["retry_question"]
+                    st.session_state.messages.pop(message_index)
+                    st.rerun()
+            else:
+                st.write(msg["content"])
+                render_sources(msg.get("sources", []))
+
+    if not st.session_state.messages and not pending_question:
+        st.write("Ask about the project's files to get started.")
+        st.caption("Try one of these")
+        for example in (
+            "What does this project do?",
+            "Where is the main entry point?",
+            "How is the project structured?",
+        ):
+            if st.button(example, key=f"example-{example}", use_container_width=True):
+                st.session_state.pending_question = example
+                st.rerun()
+
+    if pending_question:
+        submit_question(pending_question)
 
 if st.session_state.get("messages"):
     export_slot.download_button(

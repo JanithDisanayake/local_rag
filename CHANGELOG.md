@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
   still indexes that folder.
 - The window title shows the name of the folder being indexed.
 
+### Fixed
+- While an answer loads, the chat shows only the question and the spinner,
+  not the previous screen's questions and example buttons greyed out below.
+
 ### Changed
 - An app opened straight from Downloads (App Translocation) asks for a
   folder instead of showing an error.
