@@ -22,6 +22,14 @@ import config
 import providers
 from graph import ask
 from vectorstore import get_vectorstore
+from conversations import (
+    load_conversation_names,
+    load_conversation_updated,
+    load_conversations,
+    save_conversation_names,
+    save_conversation_updated,
+    save_conversations,
+)
 from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 from s3vectors_sync import cmd_backup, cmd_restore, cmd_setup, cmd_status
 
@@ -313,60 +321,6 @@ def render_sources(sources):
         st.caption(
             ":material/description: " + " · ".join(f"`{source}`" for source in sources),
         )
-
-
-def load_conversations():
-    if not os.path.exists(config.CONVERSATIONS_PATH):
-        return {}
-    try:
-        with open(config.CONVERSATIONS_PATH, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_conversations(conversations):
-    os.makedirs(os.path.dirname(config.CONVERSATIONS_PATH), exist_ok=True)
-    temporary_path = f"{config.CONVERSATIONS_PATH}.tmp"
-    with open(temporary_path, "w", encoding="utf-8") as file:
-        json.dump(conversations, file, indent=2)
-    os.replace(temporary_path, config.CONVERSATIONS_PATH)
-
-
-def load_conversation_names():
-    if not os.path.exists(config.CONVERSATION_NAMES_PATH):
-        return {}
-    try:
-        with open(config.CONVERSATION_NAMES_PATH, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_conversation_names(names):
-    os.makedirs(os.path.dirname(config.CONVERSATION_NAMES_PATH), exist_ok=True)
-    temporary_path = f"{config.CONVERSATION_NAMES_PATH}.tmp"
-    with open(temporary_path, "w", encoding="utf-8") as file:
-        json.dump(names, file, indent=2)
-    os.replace(temporary_path, config.CONVERSATION_NAMES_PATH)
-
-
-def load_conversation_updated():
-    if not os.path.exists(config.CONVERSATION_UPDATED_PATH):
-        return {}
-    try:
-        with open(config.CONVERSATION_UPDATED_PATH, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_conversation_updated(updated):
-    os.makedirs(os.path.dirname(config.CONVERSATION_UPDATED_PATH), exist_ok=True)
-    temporary_path = f"{config.CONVERSATION_UPDATED_PATH}.tmp"
-    with open(temporary_path, "w", encoding="utf-8") as file:
-        json.dump(updated, file, indent=2)
-    os.replace(temporary_path, config.CONVERSATION_UPDATED_PATH)
 
 
 @st.dialog("S3 Vectors")

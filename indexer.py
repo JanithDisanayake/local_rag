@@ -33,7 +33,7 @@ EXCLUDE_FILES = {
     "config.py", "providers.py", "vectorstore.py", "graph.py", "indexer.py",
     "ingest.py", "chat.py", "app.py", "s3vectors_sync.py",
     "requirements.txt", "README.md",
-    "launcher.py",
+    "launcher.py", "server.py", "conversations.py",
 }
 
 # Files that are already plain text: prose, data, config and source code.
