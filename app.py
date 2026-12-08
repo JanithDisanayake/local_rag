@@ -22,7 +22,7 @@ import config
 import providers
 from graph import ask
 from vectorstore import get_vectorstore
-from conversations import (
+from interface.conversations import (
     load_conversation_names,
     load_conversation_updated,
     load_conversations,

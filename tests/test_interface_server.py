@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
+"""The local server: who may use it, and that each route reaches the Api.
+
+What each Api method does is tested in test_interface_api.py.
+"""
+import os
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+import config
+from interface import api, server
+from interface.api import InvalidInput, LocalServerDown, NotFound, RejectedKey
+
+LOCAL = "http://127.0.0.1"
+TOKEN = "launch-token"
+
+
+def client(app):
+    return TestClient(app, base_url=LOCAL, follow_redirects=False)
+
+
+class AccessTests(unittest.TestCase):
+    def setUp(self):
+        self.api = MagicMock()
+        self.api.list_conversations.return_value = []
+        self.client = client(server.create_app(TOKEN, web_dir=None, api=self.api))
+
+    def test_refuses_the_api_without_the_token(self):
+        self.assertEqual(self.client.get("/api/conversations").status_code, 401)
+
+    def test_refuses_a_wrong_token(self):
+        response = self.client.get("/api/conversations", headers={server.TOKEN_HEADER: "nope"})
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_accepts_the_token_header(self):
+        response = self.client.get("/api/conversations", headers={server.TOKEN_HEADER: TOKEN})
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_accepts_the_token_cookie(self):
+        self.client.cookies.set(server.TOKEN_COOKIE, TOKEN)
+
+        self.assertEqual(self.client.get("/api/conversations").status_code, 200)
+
+    def test_health_needs_no_token(self):
+        # The launcher polls it while the server starts, like Streamlit's.
+        self.assertEqual(self.client.get("/api/health").json(), {"ok": True})
+
+    def test_page_with_token_sets_a_cookie_and_drops_the_token_from_the_address(self):
+        response = self.client.get(f"/chat?token={TOKEN}&x=1")
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/chat?x=1")
+        cookie = response.headers["set-cookie"]
+        self.assertIn(f"{server.TOKEN_COOKIE}={TOKEN}", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=strict", cookie)
+
+    def test_browser_can_use_the_api_after_opening_the_token_address(self):
+        self.client.get(f"/?token={TOKEN}")
+
+        self.assertEqual(self.client.get("/api/conversations").status_code, 200)
+
+    def test_page_with_a_wrong_token_sets_no_cookie(self):
+        response = self.client.get("/?token=nope")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("set-cookie", response.headers)
+
+    def test_refuses_other_host_names(self):
+        # A web page that points its own domain at 127.0.0.1 (DNS rebinding)
+        # sends its domain in the Host header.
+        for path in ("/api/conversations", "/api/health", "/"):
+            response = self.client.get(
+                path, headers={server.TOKEN_HEADER: TOKEN, "host": "evil.example:8765"}
+            )
+            self.assertEqual(response.status_code, 403, path)
+
+    def test_accepts_localhost_names_with_a_port(self):
+        for host in ("localhost:8765", "127.0.0.1:8765", "[::1]:8765"):
+            response = self.client.get(
+                "/api/conversations", headers={server.TOKEN_HEADER: TOKEN, "host": host}
+            )
+            self.assertEqual(response.status_code, 200, host)
+
+    def test_without_a_token_only_the_host_check_applies(self):
+        open_client = client(server.create_app(None, web_dir=None, api=self.api))
+
+        self.assertEqual(open_client.get("/api/conversations").status_code, 200)
+
+
+class RouteTests(unittest.TestCase):
+    """Each route calls the matching Api method with what was sent."""
+
+    def setUp(self):
+        self.api = MagicMock()
+        self.client = client(server.create_app(None, web_dir=None, api=self.api))
+
+    def call(self, method, path, expected, *args, **kwargs):
+        getattr(self.api, expected).return_value = {"called": expected}
+        response = self.client.request(method, path, **kwargs)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"called": expected})
+        return getattr(self.api, expected)
+
+    def test_routes(self):
+        cases = [
+            ("GET", "/api/status", "status", (), {}),
+            ("GET", "/api/settings", "get_settings", (), {}),
+            ("GET", "/api/providers/ollama/models", "list_models", ("ollama",), {}),
+            ("GET", "/api/conversations", "list_conversations", (), {}),
+            ("POST", "/api/conversations", "create_conversation", (), {}),
+            ("GET", "/api/conversations/t1", "get_conversation", ("t1",), {}),
+            ("DELETE", "/api/conversations/t1", "delete_conversation", ("t1",), {}),
+            ("POST", "/api/index/refresh", "refresh_index", (), {}),
+            ("GET", "/api/documents", "list_documents", (), {}),
+            ("DELETE", "/api/documents/notes/a b.md", "remove_document", ("notes/a b.md",), {}),
+            ("POST", "/api/sync/status", "sync", ("status",), {}),
+        ]
+        for method, path, name, args, kwargs in cases:
+            with self.subTest(path=path, method=method):
+                self.call(method, path, name).assert_called_with(*args, **kwargs)
+
+    def test_routes_with_bodies_and_queries(self):
+        self.call(
+            "PUT", "/api/settings", "save_settings",
+            json={"chat_provider": "ollama", "embedding": "local"},
+        ).assert_called_with("ollama", "", "local", {})
+        self.call(
+            "PUT", "/api/credentials", "save_credentials",
+            json={"credentials": {"OPENAI_API_KEY": "k"}},
+        ).assert_called_with({"OPENAI_API_KEY": "k"})
+        self.call(
+            "PATCH", "/api/conversations/t1", "rename_conversation", json={"name": "Plans"},
+        ).assert_called_with("t1", "Plans")
+        self.call(
+            "POST", "/api/conversations/t1/ask", "ask", json={"question": "Why?"},
+        ).assert_called_with("t1", "Why?", False)
+        self.call("GET", "/api/search?q=budget&k=3", "search").assert_called_with("budget", 3)
+        self.call(
+            "POST", "/api/documents/notes/a.md/restore?index=false", "restore_document",
+        ).assert_called_with("notes/a.md", index=False)
+
+    def test_upload_hands_names_and_contents_to_the_api(self):
+        self.call(
+            "POST", "/api/documents", "add_uploads",
+            files=[("files", ("a.md", b"one")), ("files", ("b.txt", b"two"))],
+        ).assert_called_with([("a.md", b"one"), ("b.txt", b"two")], index=True)
+
+    def test_api_errors_become_statuses_the_page_can_act_on(self):
+        for error, status in (
+            (InvalidInput("bad"), 422),
+            (NotFound("gone"), 404),
+            (RejectedKey("no"), 400),
+            (LocalServerDown("down"), 502),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.api.status.side_effect = error
+                response = self.client.get("/api/status")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), error.to_dict())
+
+    def test_unknown_api_paths_are_not_found(self):
+        self.assertEqual(self.client.get("/api/nothing").status_code, 404)
+
+
+class PageTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.web = directory.name
+        with open(os.path.join(self.web, "index.html"), "w") as file:
+            file.write("<p>app</p>")
+        os.makedirs(os.path.join(self.web, "assets"))
+        with open(os.path.join(self.web, "assets", "app.js"), "w") as file:
+            file.write("console.log(1)")
+        self.client = client(server.create_app(None, web_dir=self.web, api=MagicMock()))
+
+    def test_serves_built_files(self):
+        self.assertEqual(self.client.get("/assets/app.js").text, "console.log(1)")
+
+    def test_other_paths_get_the_page_so_its_own_routes_work(self):
+        self.assertEqual(self.client.get("/chat/t1").text, "<p>app</p>")
+
+    def test_does_not_serve_files_outside_the_build(self):
+        response = self.client.get("/..%2F..%2Fetc%2Fpasswd")
+
+        self.assertEqual(response.text, "<p>app</p>")
+
+    def test_placeholder_when_the_interface_is_not_built(self):
+        bare = client(server.create_app(None, web_dir=None, api=MagicMock()))
+
+        self.assertIn("hasn't been built", bare.get("/").text)
+
+
+class EndToEndTests(unittest.TestCase):
+    """The real Api behind the server, with data in a temporary folder."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = directory.name
+        self.documents = os.path.join(root, "Reports")
+        os.makedirs(self.documents)
+        data = os.path.join(root, "data")
+        for patcher in (
+            patch.multiple(
+                config,
+                PROJECT_DIR=self.documents,
+                CONVERSATIONS_PATH=os.path.join(data, "conversations.json"),
+                CONVERSATION_NAMES_PATH=os.path.join(data, "conversation_names.json"),
+                CONVERSATION_UPDATED_PATH=os.path.join(data, "conversation_updated.json"),
+                EXCLUDED_SOURCES_PATH=os.path.join(data, "excluded_sources.json"),
+                SETTINGS_PATH=os.path.join(root, "settings.json"),
+                USER_ENV_PATH=os.path.join(root, ".env"),
+            ),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = client(server.create_app(TOKEN, web_dir=None))
+        self.client.headers[server.TOKEN_HEADER] = TOKEN
+
+    def test_conversation_round_trip(self):
+        created = self.client.post("/api/conversations").json()
+        thread = created["id"]
+
+        self.client.patch(f"/api/conversations/{thread}", json={"name": "Budget"})
+
+        listed = self.client.get("/api/conversations").json()
+        self.assertEqual([c["name"] for c in listed], ["Budget"])
+        self.assertEqual(self.client.get("/api/conversations/missing").status_code, 404)
+
+    def test_upload_saves_into_the_folder(self):
+        with patch.object(api, "build_index"):
+            response = self.client.post(
+                "/api/documents?index=false", files=[("files", ("../x.md", b"hi"))]
+            )
+
+        self.assertEqual(response.json()["saved"], ["x.md"])
+        self.assertEqual(os.listdir(self.documents), ["x.md"])
+
+    def test_upload_refuses_unsupported_files(self):
+        response = self.client.post("/api/documents", files=[("files", ("tool.exe", b"x"))])
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["kind"], "invalid")
+
+
+if __name__ == "__main__":
+    unittest.main()

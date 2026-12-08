@@ -3,16 +3,18 @@
 """What Local RAG's own interface can ask Python to do (replacing Streamlit, #57).
 
 ``Api`` covers everything the Streamlit app does - conversations, asking
-questions, settings and keys, the index, adding documents and S3 Vectors
-backup - by calling the same modules. It knows nothing about how it is
-reached: the desktop window hands an instance to pywebview as its ``js_api``,
-so the page calls these methods directly (``window.pywebview.api.ask(...)``),
-with no server and no port. Anything else, such as a test or a future HTTP
-service, can call the same methods.
+questions, settings and keys, the index, searching, adding and removing
+documents, and S3 Vectors backup - by calling the same modules.
 
-Methods return plain dicts and lists (they cross to JavaScript as JSON) and
-raise an ``ApiError`` subclass the interface can act on. pywebview exposes
-every public attribute of the object, so helpers and state are private.
+It knows nothing about HTTP. ``interface/server.py`` puts it behind a local
+web server (the chosen design, see docs/decisions/0001-interface-local-server.md),
+and the same class could be handed to pywebview as ``js_api`` instead (the
+other design, kept on the ``archive/option-a-js-bridge`` branch). Tests call
+it directly.
+
+Methods return plain dicts and lists (JSON-ready) and raise an ``ApiError``
+subclass the caller can act on. Helpers and state are private, so the public
+methods are exactly what an interface may call.
 """
 
 import contextlib
@@ -22,8 +24,8 @@ import threading
 from types import SimpleNamespace
 
 import config
-import conversations
 import providers
+from interface import conversations
 from indexer import (
     SUPPORTED_EXTENSIONS,
     build_index,
@@ -41,9 +43,9 @@ MAX_SEARCH_RESULTS = 50
 class ApiError(Exception):
     """A failure the interface shows to the person.
 
-    pywebview hands the page only the error's class name and message, so each
-    kind is its own class: the page reads ``error.name`` (e.g. ``"NotFound"``).
-    ``kind`` is the same thing for Python callers.
+    ``kind`` says what went wrong; the server turns it into an HTTP status and
+    a ``{"kind", "name", "message"}`` body. Each kind is also its own class,
+    because a pywebview bridge would pass the page only the class name.
     """
 
     kind = "error"
@@ -176,7 +178,7 @@ def _ask(thread_id, question, history):
 
 class Api:
     def __init__(self):
-        # pywebview calls each method on its own thread.
+        # The server (or a bridge) calls methods from several threads at once.
         self._store_lock = threading.Lock()  # one writer at a time for the JSON files
         self._hydrated = set()               # threads whose history LangGraph already holds
 
@@ -425,10 +427,32 @@ class Api:
                 problems.append(f"{name} (unsupported type)")
         if problems:
             raise InvalidInput("Can't add: " + ", ".join(problems))
-        saved = []
+        uploads = []
         for path in paths:
             with open(path, "rb") as file:
-                saved.append(os.path.basename(save_upload(os.path.basename(path), file.read())))
+                uploads.append((os.path.basename(path), file.read()))
+        return self.add_uploads(uploads, index=index)
+
+    def add_uploads(self, uploads, index=True):
+        """Save ``(name, content)`` pairs into the folder, then index them.
+
+        For files sent by a browser, which has their contents but not their
+        paths. Names keep only their last part, so nothing lands outside the
+        folder; nothing is saved unless every file is a supported type.
+        """
+        if not uploads:
+            raise InvalidInput("Choose at least one file.")
+        names = [os.path.basename(name or "") for name, _ in uploads]
+        unsupported = [
+            name or "(no name)" for name in names
+            if os.path.splitext(name)[1].lower() not in SUPPORTED_EXTENSIONS
+        ]
+        if unsupported:
+            raise InvalidInput("Unsupported file type: " + ", ".join(unsupported))
+        saved = [
+            os.path.basename(save_upload(name, content))
+            for name, (_, content) in zip(names, uploads)
+        ]
         status = self.refresh_index() if index else None
         return {"saved": saved, "index": status}
 

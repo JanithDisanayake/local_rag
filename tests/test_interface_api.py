@@ -6,11 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-import api
 import config
-import conversations
 import providers
-from api import Api, ApiError
+from interface import api, conversations
+from interface.api import Api, ApiError
 
 
 class ApiTestCase(unittest.TestCase):
@@ -67,7 +66,7 @@ class ApiTestCase(unittest.TestCase):
 
 class SurfaceTests(ApiTestCase):
     def test_only_api_methods_are_public(self):
-        # pywebview exposes every public attribute to the page.
+        # The public methods are exactly what an interface may call.
         public = {name for name, _ in inspect.getmembers(self.api) if not name.startswith("_")}
 
         self.assertEqual(public, {
@@ -75,7 +74,7 @@ class SurfaceTests(ApiTestCase):
             "list_conversations", "create_conversation", "get_conversation",
             "rename_conversation", "delete_conversation", "ask", "refresh_index",
             "list_documents", "search", "remove_document", "restore_document",
-            "add_files", "sync",
+            "add_files", "add_uploads", "sync",
         })
 
 
@@ -279,6 +278,19 @@ class DocumentTests(ApiTestCase):
 
         self.assertIn("tool.exe", str(caught.exception))
         self.assertIn("missing.md", str(caught.exception))
+        self.assertEqual(os.listdir(self.documents), [])
+
+    def test_add_uploads_saves_contents_inside_the_folder(self):
+        with patch.object(api, "build_index"):
+            result = self.api.add_uploads([("../../escape.md", b"x"), ("notes.md", b"y")])
+
+        self.assertEqual(result["saved"], ["escape.md", "notes.md"])
+        self.assertEqual(sorted(os.listdir(self.documents)), ["escape.md", "notes.md"])
+
+    def test_add_uploads_refuses_unsupported_types_before_saving_any(self):
+        with self.assertApiError("invalid"):
+            self.api.add_uploads([("ok.md", b"x"), ("tool.exe", b"x")])
+
         self.assertEqual(os.listdir(self.documents), [])
 
     def test_add_files_needs_a_file(self):

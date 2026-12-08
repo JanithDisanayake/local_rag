@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Janith Disanayake and contributors
+"""Local web server for Local RAG's own interface (replacing Streamlit, #57).
+
+It works the way the Streamlit app did: a server on 127.0.0.1 that the
+desktop window loads, and that a browser on this computer can open too. The
+routes under ``/api`` call ``interface.api.Api``; everything else serves the
+interface's built files from ``web/dist``.
+
+Only this computer can use it:
+
+* It listens on 127.0.0.1 and answers only requests addressed to localhost,
+  so a web page can't reach it through DNS rebinding.
+* When started with a token, ``/api`` needs it, in the ``X-LocalRAG-Token``
+  header or the ``localrag_token`` cookie. Opening any page with
+  ``?token=...`` sets that cookie (HttpOnly, SameSite=Strict) and reloads the
+  page without it, so the address the app shows can be pasted into a browser.
+
+Usage (development):
+    LOCALRAG_API_TOKEN=secret python -m interface.server --port 8765
+    # then open http://127.0.0.1:8765/?token=secret
+"""
+
+import argparse
+import os
+import secrets
+from typing import Optional
+from urllib.parse import urlencode
+
+from fastapi import FastAPI, File, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel
+
+from interface.api import Api, ApiError
+
+TOKEN_HEADER = "X-LocalRAG-Token"
+TOKEN_COOKIE = "localrag_token"
+TOKEN_QUERY = "token"
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "dist")
+
+STATUS_FOR_KIND = {
+    "invalid": 422,
+    "not_found": 404,
+    "configuration": 400,
+    "rejected_key": 400,
+    "local_server": 502,
+}
+
+PLACEHOLDER_PAGE = """<!doctype html>
+<meta charset="utf-8">
+<title>Local RAG</title>
+<p>The Local RAG server is running, but the interface hasn't been built yet
+(no <code>web/dist</code>). The API is under <code>/api</code>.</p>
+"""
+
+
+# --- Request bodies ----------------------------------------------------------
+
+class SettingsIn(BaseModel):
+    chat_provider: str
+    chat_model: str = ""
+    embedding: str
+    credentials: dict[str, str] = {}
+
+
+class CredentialsIn(BaseModel):
+    credentials: dict[str, str]
+
+
+class RenameIn(BaseModel):
+    name: Optional[str] = None
+
+
+class AskIn(BaseModel):
+    question: str = ""
+    retry: bool = False
+
+
+# --- Helpers -----------------------------------------------------------------
+
+def _hostname(request):
+    host = (request.headers.get("host") or "").lower()
+    return host if host.endswith("]") else host.rsplit(":", 1)[0]
+
+
+def _same(given, token):
+    return bool(given) and secrets.compare_digest(given.encode(), token.encode())
+
+
+def _without_token(request):
+    query = [(k, v) for k, v in request.query_params.multi_items() if k != TOKEN_QUERY]
+    return request.url.path + ("?" + urlencode(query) if query else "")
+
+
+def _web_file(web_dir, path):
+    """The built file for ``path``, or index.html so the page's own routes work."""
+    if not web_dir or not os.path.isdir(web_dir):
+        return None
+    root = os.path.realpath(web_dir)
+    candidate = os.path.realpath(os.path.join(root, path))
+    if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
+        return candidate
+    index = os.path.join(root, "index.html")
+    return index if os.path.isfile(index) else None
+
+
+# --- The app -----------------------------------------------------------------
+
+def create_app(token=None, web_dir=WEB_DIR, api=None):
+    """Build the server. Without a token, only the localhost check applies."""
+    api = api or Api()
+    app = FastAPI(title="Local RAG", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        if _hostname(request) not in LOCAL_HOSTS:
+            return JSONResponse({"detail": "Local RAG only answers on localhost."}, 403)
+        if not token:
+            return await call_next(request)
+
+        given = request.query_params.get(TOKEN_QUERY)
+        if given is not None and request.method == "GET":
+            if not _same(given, token):
+                return JSONResponse({"detail": "Wrong token."}, 401)
+            response = RedirectResponse(_without_token(request), 303)
+            response.set_cookie(
+                TOKEN_COOKIE, token, httponly=True, samesite="strict", path="/"
+            )
+            return response
+
+        path = request.url.path
+        if path.startswith("/api/") and path != "/api/health":
+            sent = request.headers.get(TOKEN_HEADER) or request.cookies.get(TOKEN_COOKIE)
+            if not _same(sent, token):
+                return JSONResponse({"detail": "Missing or wrong token."}, 401)
+        return await call_next(request)
+
+    @app.exception_handler(ApiError)
+    async def api_error(request: Request, error: ApiError):
+        return JSONResponse(error.to_dict(), STATUS_FOR_KIND.get(error.kind, 500))
+
+    # --- Health, status, settings and keys --------------------------------
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/status")
+    def status():
+        return api.status()
+
+    @app.get("/api/settings")
+    def get_settings():
+        return api.get_settings()
+
+    @app.put("/api/settings")
+    def save_settings(body: SettingsIn):
+        return api.save_settings(
+            body.chat_provider, body.chat_model, body.embedding, body.credentials
+        )
+
+    @app.put("/api/credentials")
+    def save_credentials(body: CredentialsIn):
+        return api.save_credentials(body.credentials)
+
+    @app.get("/api/providers/{provider_id}/models")
+    def list_models(provider_id: str):
+        return api.list_models(provider_id)
+
+    # --- Conversations ----------------------------------------------------
+
+    @app.get("/api/conversations")
+    def list_conversations():
+        return api.list_conversations()
+
+    @app.post("/api/conversations")
+    def create_conversation():
+        return api.create_conversation()
+
+    @app.get("/api/conversations/{thread_id}")
+    def get_conversation(thread_id: str):
+        return api.get_conversation(thread_id)
+
+    @app.patch("/api/conversations/{thread_id}")
+    def rename_conversation(thread_id: str, body: RenameIn):
+        return api.rename_conversation(thread_id, body.name)
+
+    @app.delete("/api/conversations/{thread_id}")
+    def delete_conversation(thread_id: str):
+        return api.delete_conversation(thread_id)
+
+    @app.post("/api/conversations/{thread_id}/ask")
+    def ask(thread_id: str, body: AskIn):
+        return api.ask(thread_id, body.question, body.retry)
+
+    # --- Index, documents and search -------------------------------------
+
+    @app.post("/api/index/refresh")
+    def refresh_index():
+        return api.refresh_index()
+
+    @app.get("/api/documents")
+    def list_documents():
+        return api.list_documents()
+
+    @app.post("/api/documents")
+    def add_documents(files: list[UploadFile] = File(...), index: bool = True):
+        uploads = [(file.filename, file.file.read()) for file in files]
+        return api.add_uploads(uploads, index=index)
+
+    @app.delete("/api/documents/{source:path}")
+    def remove_document(source: str):
+        return api.remove_document(source)
+
+    @app.post("/api/documents/{source:path}/restore")
+    def restore_document(source: str, index: bool = True):
+        return api.restore_document(source, index=index)
+
+    @app.get("/api/search")
+    def search(q: str = "", k: Optional[int] = None):
+        return api.search(q, k)
+
+    # --- S3 Vectors backup ------------------------------------------------
+
+    @app.post("/api/sync/{command}")
+    def sync(command: str):
+        return api.sync(command)
+
+    # --- The interface itself ----------------------------------------------
+
+    @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    def unknown_api(rest: str):
+        return JSONResponse({"detail": "Not found."}, 404)
+
+    @app.get("/{path:path}")
+    def page(path: str):
+        file = _web_file(web_dir, path)
+        return FileResponse(file) if file else HTMLResponse(PLACEHOLDER_PAGE)
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+
+    import uvicorn
+
+    token = os.environ.get("LOCALRAG_API_TOKEN") or None
+    uvicorn.run(create_app(token), host="127.0.0.1", port=args.port)
+
+
+if __name__ == "__main__":
+    main()
