@@ -1,30 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Janith Disanayake and contributors
-"""Local HTTP API for Local RAG's own interface (replacing Streamlit, #57).
+"""What Local RAG's own interface can ask Python to do (replacing Streamlit, #57).
 
-It exposes what the Streamlit app does - conversations, asking questions,
-settings and keys, the index, uploads and S3 Vectors backup - by calling the
-same modules. It is meant for this computer only: it listens on 127.0.0.1,
-answers only requests addressed to localhost (so a web page can't reach it
-through DNS rebinding) and, when started with a token, only requests that
-carry it in the ``X-LocalRAG-Token`` header.
+``Api`` covers everything the Streamlit app does - conversations, asking
+questions, settings and keys, the index, adding documents and S3 Vectors
+backup - by calling the same modules. It knows nothing about how it is
+reached: the desktop window hands an instance to pywebview as its ``js_api``,
+so the page calls these methods directly (``window.pywebview.api.ask(...)``),
+with no server and no port. Anything else, such as a test or a future HTTP
+service, can call the same methods.
 
-Usage (development):
-    LOCALRAG_API_TOKEN=secret python server.py --port 8765
+Methods return plain dicts and lists (they cross to JavaScript as JSON) and
+raise an ``ApiError`` subclass the interface can act on. pywebview exposes
+every public attribute of the object, so helpers and state are private.
 """
 
-import argparse
 import contextlib
 import io
 import os
-import secrets
 import threading
 from types import SimpleNamespace
-from typing import Optional
-
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
 import config
 import conversations
@@ -32,31 +27,43 @@ import providers
 from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
 
 SOURCE_URL = "https://github.com/JanithDisanayake/local_rag"
-TOKEN_HEADER = "X-LocalRAG-Token"
-LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
 SYNC_COMMANDS = ("setup", "status", "backup", "restore")
 
 
-# --- Request bodies ----------------------------------------------------------
+class ApiError(Exception):
+    """A failure the interface shows to the person.
 
-class SettingsIn(BaseModel):
-    chat_provider: str
-    chat_model: str = ""
-    embedding: str
-    credentials: dict[str, str] = {}
+    pywebview hands the page only the error's class name and message, so each
+    kind is its own class: the page reads ``error.name`` (e.g. ``"NotFound"``).
+    ``kind`` is the same thing for Python callers.
+    """
 
+    kind = "error"
 
-class CredentialsIn(BaseModel):
-    credentials: dict[str, str]
-
-
-class RenameIn(BaseModel):
-    name: Optional[str] = None
+    def to_dict(self):
+        return {"kind": self.kind, "name": type(self).__name__, "message": str(self)}
 
 
-class AskIn(BaseModel):
-    question: str = ""
-    retry: bool = False
+class InvalidInput(ApiError):
+    kind = "invalid"
+
+
+class NotFound(ApiError):
+    kind = "not_found"
+
+
+class NeedsConfiguration(ApiError):
+    """A key, model or setting is missing."""
+    kind = "configuration"
+
+
+class RejectedKey(ApiError):
+    kind = "rejected_key"
+
+
+class LocalServerDown(ApiError):
+    """Ollama or LM Studio isn't answering."""
+    kind = "local_server"
 
 
 # --- Helpers -----------------------------------------------------------------
@@ -72,9 +79,10 @@ def _credential_envs():
 
 def _clean_credentials(values):
     """Keep entered values; refuse names that aren't provider credentials."""
+    values = values or {}
     unknown = sorted(set(values) - _credential_envs())
     if unknown:
-        raise HTTPException(422, f"Not a provider setting: {', '.join(unknown)}")
+        raise InvalidInput(f"Not a provider setting: {', '.join(unknown)}")
     return {env: value.strip() for env, value in values.items() if value and value.strip()}
 
 
@@ -86,7 +94,7 @@ def _credential_view(credential):
         "secret": credential.secret,
         "default": credential.default,
         "saved": bool(saved),
-        # Secrets never leave the server; plain settings (URLs, region) do.
+        # Secrets never go to the page; plain settings (URLs, region) do.
         "value": None if credential.secret else (saved or credential.default),
     }
 
@@ -102,14 +110,27 @@ def _settings_view(settings):
 
 
 def _provider_error(error):
-    """Turn a provider failure into a response the interface can act on."""
+    """A provider failure as an ApiError, or None if it is something else."""
+    if isinstance(error, ApiError):
+        return error
     if isinstance(error, providers.ProviderConfigurationError):
-        return HTTPException(400, {"kind": "configuration", "message": str(error)})
+        return NeedsConfiguration(str(error))
     if providers.is_rejected_key(error):
-        return HTTPException(400, {"kind": "rejected_key", "message": str(error)})
+        return RejectedKey(str(error))
     if isinstance(error, providers.LocalServerError):
-        return HTTPException(502, {"kind": "local_server", "message": str(error)})
+        return LocalServerDown(str(error))
     return None
+
+
+@contextlib.contextmanager
+def _provider_errors():
+    try:
+        yield
+    except Exception as error:
+        mapped = _provider_error(error)
+        if mapped is None or mapped is error:
+            raise
+        raise mapped from error
 
 
 def _without_failed_turn(messages):
@@ -130,35 +151,22 @@ def _vectorstore():
 
 
 def _ask(thread_id, question, history):
-    from graph import ask  # imports LangGraph; kept out of server start-up
+    from graph import ask  # imports LangGraph; kept out of start-up
 
     return ask(thread_id, question, history=history)
 
 
-# --- The app -----------------------------------------------------------------
+# --- The API -----------------------------------------------------------------
 
-def create_app(token=None):
-    """Build the API. Without a token, only the localhost check applies."""
-    app = FastAPI(title="Local RAG", docs_url=None, redoc_url=None, openapi_url=None)
-    store_lock = threading.Lock()   # one writer at a time for the JSON files
-    hydrated = set()                # threads whose history LangGraph already holds
-
-    @app.middleware("http")
-    async def local_only(request: Request, call_next):
-        host = (request.headers.get("host") or "").lower()
-        hostname = host.rsplit(":", 1)[0] if not host.endswith("]") else host
-        if hostname not in LOCAL_HOSTS:
-            return JSONResponse({"detail": "Local RAG only answers on localhost."}, 403)
-        if token and not secrets.compare_digest(
-            request.headers.get(TOKEN_HEADER, ""), token
-        ):
-            return JSONResponse({"detail": "Missing or wrong token."}, 401)
-        return await call_next(request)
+class Api:
+    def __init__(self):
+        # pywebview calls each method on its own thread.
+        self._store_lock = threading.Lock()  # one writer at a time for the JSON files
+        self._hydrated = set()               # threads whose history LangGraph already holds
 
     # --- Status, settings and keys ---------------------------------------
 
-    @app.get("/api/status")
-    def status():
+    def status(self):
         settings = providers.load_settings()
         index, index_error = None, None
         try:
@@ -174,8 +182,7 @@ def create_app(token=None):
             "source_url": SOURCE_URL,
         }
 
-    @app.get("/api/settings")
-    def get_settings():
+    def get_settings(self):
         return {
             **_settings_view(providers.load_settings()),
             "providers": [
@@ -194,101 +201,93 @@ def create_app(token=None):
             ],
         }
 
-    @app.put("/api/settings")
-    def put_settings(body: SettingsIn):
-        if body.chat_provider not in providers.PROVIDERS:
-            raise HTTPException(422, f"Unknown chat provider: {body.chat_provider}")
-        if body.embedding not in providers.embedding_choices():
-            raise HTTPException(422, f"Unknown embeddings: {body.embedding}")
-        candidate = providers.Settings(body.chat_provider, body.chat_model.strip(), body.embedding)
+    def save_settings(self, chat_provider, chat_model, embedding, credentials=None):
+        if chat_provider not in providers.PROVIDERS:
+            raise InvalidInput(f"Unknown chat provider: {chat_provider}")
+        if embedding not in providers.embedding_choices():
+            raise InvalidInput(f"Unknown embeddings: {embedding}")
+        candidate = providers.Settings(chat_provider, (chat_model or "").strip(), embedding)
         if not candidate.chat_model_or_default:
-            raise HTTPException(422, "Choose a chat model.")
-        entered = _clean_credentials(body.credentials)
+            raise InvalidInput("Choose a chat model.")
+        entered = _clean_credentials(credentials)
         missing = [
             c.label for c in providers.missing_credentials(candidate) if c.env not in entered
         ]
         if missing:
-            raise HTTPException(422, "Enter: " + ", ".join(missing))
+            raise InvalidInput("Enter: " + ", ".join(missing))
         if entered:
             providers.save_credentials(entered)
         providers.save_settings(candidate)
         return _settings_view(candidate)
 
-    @app.put("/api/credentials")
-    def put_credentials(body: CredentialsIn):
-        entered = _clean_credentials(body.credentials)
+    def save_credentials(self, credentials):
+        entered = _clean_credentials(credentials)
         if entered:
             providers.save_credentials(entered)
         return {"saved": sorted(entered)}
 
-    @app.get("/api/providers/{provider_id}/models")
-    def models(provider_id: str):
+    def list_models(self, provider_id):
         if provider_id not in providers.PROVIDERS:
-            raise HTTPException(404, f"Unknown provider: {provider_id}")
-        return {"models": providers.list_chat_models(provider_id)}
+            raise NotFound(f"Unknown provider: {provider_id}")
+        return providers.list_chat_models(provider_id)
 
     # --- Conversations ----------------------------------------------------
 
-    def _conversation_or_404(thread_id):
+    def _messages_or_error(self, thread_id):
         messages = conversations.get_messages(thread_id)
         if messages is None:
-            raise HTTPException(404, "No such conversation.")
+            raise NotFound("No such conversation.")
         return messages
 
-    @app.get("/api/conversations")
-    def list_conversations():
-        return {"conversations": conversations.summaries()}
+    def list_conversations(self):
+        return conversations.summaries()
 
-    @app.post("/api/conversations", status_code=201)
-    def create_conversation():
-        with store_lock:
+    def create_conversation(self):
+        with self._store_lock:
             thread_id = conversations.create()
-        hydrated.add(thread_id)
+        self._hydrated.add(thread_id)
         return {"id": thread_id}
 
-    @app.get("/api/conversations/{thread_id}")
-    def get_conversation(thread_id: str):
-        messages = _conversation_or_404(thread_id)
+    def get_conversation(self, thread_id):
+        messages = self._messages_or_error(thread_id)
         summary = next(s for s in conversations.summaries() if s["id"] == thread_id)
         return {**summary, "messages": messages}
 
-    @app.patch("/api/conversations/{thread_id}")
-    def rename_conversation(thread_id: str, body: RenameIn):
-        _conversation_or_404(thread_id)
-        with store_lock:
-            conversations.rename(thread_id, body.name)
-        return get_conversation(thread_id)
+    def rename_conversation(self, thread_id, name=None):
+        self._messages_or_error(thread_id)
+        with self._store_lock:
+            conversations.rename(thread_id, name)
+        return self.get_conversation(thread_id)
 
-    @app.delete("/api/conversations/{thread_id}", status_code=204)
-    def delete_conversation(thread_id: str):
-        with store_lock:
+    def delete_conversation(self, thread_id):
+        with self._store_lock:
             if not conversations.delete(thread_id):
-                raise HTTPException(404, "No such conversation.")
-        hydrated.discard(thread_id)
+                raise NotFound("No such conversation.")
+        self._hydrated.discard(thread_id)
+        return {"deleted": thread_id}
 
-    @app.post("/api/conversations/{thread_id}/ask")
-    def ask_question(thread_id: str, body: AskIn):
+    def ask(self, thread_id, question="", retry=False):
         """Answer a question in a conversation and save both turns.
 
         With ``retry``, a failed last answer and its question are dropped and
-        the question asked again. Returns the saved answer; a failed one carries
-        ``retry_question``, as in the Streamlit app.
+        the question asked again. Returns the saved answer; a failed one
+        carries ``retry_question``, as in the Streamlit app.
         """
-        messages = _conversation_or_404(thread_id)
-        question = body.question.strip()
-        if body.retry and messages and messages[-1].get("retry_question"):
+        messages = self._messages_or_error(thread_id)
+        question = (question or "").strip()
+        if retry and messages and messages[-1].get("retry_question"):
             question = question or messages[-1]["retry_question"]
             messages = _without_failed_turn(messages)
         if not question:
-            raise HTTPException(422, "Ask a question.")
+            raise InvalidInput("Ask a question.")
 
         history = None
-        if thread_id not in hydrated:
+        if thread_id not in self._hydrated:
             history = [m for m in messages if not m.get("retry_question")]
         try:
             answer, sources = _ask(thread_id, question, history)
             reply = {"role": "assistant", "content": answer, "sources": sources}
-            hydrated.add(thread_id)
+            self._hydrated.add(thread_id)
         except Exception as error:
             text = f"I couldn't answer that: {error}"
             if providers.is_rejected_key(error):
@@ -298,11 +297,11 @@ def create_app(token=None):
                 "retry_question": question,
             }
 
-        with store_lock:
+        with self._store_lock:
             latest = conversations.get_messages(thread_id)
             if latest is None:  # deleted while the answer was on its way
-                raise HTTPException(404, "No such conversation.")
-            if body.retry:
+                raise NotFound("No such conversation.")
+            if retry:
                 latest = _without_failed_turn(latest)
             conversations.set_messages(
                 thread_id, [*latest, {"role": "user", "content": question}, reply]
@@ -311,27 +310,15 @@ def create_app(token=None):
 
     # --- Index and documents ---------------------------------------------
 
-    @app.post("/api/index/refresh")
-    def refresh_index():
-        try:
+    def refresh_index(self):
+        with _provider_errors():
             vectorstore = _vectorstore()
             build_index(vectorstore)
             return get_index_status(vectorstore)
-        except Exception as error:
-            mapped = _provider_error(error)
-            if mapped:
-                raise mapped
-            raise
 
-    @app.get("/api/documents")
-    def list_documents():
-        try:
+    def list_documents(self):
+        with _provider_errors():
             data = _vectorstore().get(include=["metadatas"])
-        except Exception as error:
-            mapped = _provider_error(error)
-            if mapped:
-                raise mapped
-            raise
         chunks = {}
         for metadata in data.get("metadatas", []):
             if metadata and metadata.get("source"):
@@ -344,32 +331,37 @@ def create_app(token=None):
             "supported_extensions": list(SUPPORTED_EXTENSIONS),
         }
 
-    @app.post("/api/documents", status_code=201)
-    def upload_documents(files: list[UploadFile] = File(...), index: bool = True):
-        """Copy files into the folder (never overwriting), then index them."""
-        names = [os.path.basename(upload.filename or "") for upload in files]
-        unsupported = [
-            name for name in names
-            if os.path.splitext(name)[1].lower() not in SUPPORTED_EXTENSIONS
-        ]
-        if unsupported:
-            raise HTTPException(422, "Unsupported file type: " + ", ".join(unsupported))
+    def add_files(self, paths, index=True):
+        """Copy files into the folder (never overwriting), then index them.
+
+        ``paths`` come from the native file picker or files dropped on the
+        window. Nothing is copied unless every file can be.
+        """
+        if not paths:
+            raise InvalidInput("Choose at least one file.")
+        problems = []
+        for path in paths:
+            name = os.path.basename(path)
+            if not os.path.isfile(path):
+                problems.append(f"{name} (not a file)")
+            elif os.path.splitext(name)[1].lower() not in SUPPORTED_EXTENSIONS:
+                problems.append(f"{name} (unsupported type)")
+        if problems:
+            raise InvalidInput("Can't add: " + ", ".join(problems))
         saved = []
-        for upload, name in zip(files, names):
-            saved.append(os.path.basename(save_upload(name, upload.file.read())))
-        status = refresh_index() if index else None
+        for path in paths:
+            with open(path, "rb") as file:
+                saved.append(os.path.basename(save_upload(os.path.basename(path), file.read())))
+        status = self.refresh_index() if index else None
         return {"saved": saved, "index": status}
 
     # --- S3 Vectors backup ------------------------------------------------
 
-    @app.post("/api/sync/{command}")
-    def sync(command: str):
+    def sync(self, command):
         if command not in SYNC_COMMANDS:
-            raise HTTPException(404, f"Unknown command: {command}")
+            raise NotFound(f"Unknown command: {command}")
         if not config.S3_VECTOR_BUCKET or not config.S3_VECTOR_INDEX:
-            raise HTTPException(
-                400, "Set S3_VECTOR_BUCKET and S3_VECTOR_INDEX in .env first."
-            )
+            raise NeedsConfiguration("Set S3_VECTOR_BUCKET and S3_VECTOR_INDEX in .env first.")
         import s3vectors_sync
 
         args = SimpleNamespace(
@@ -387,20 +379,3 @@ def create_app(token=None):
         except (Exception, SystemExit) as error:
             return {"ok": False, "output": output.getvalue(), "error": str(error)}
         return {"ok": True, "output": output.getvalue(), "error": None}
-
-    return app
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-
-    import uvicorn
-
-    token = os.environ.get("LOCALRAG_API_TOKEN") or None
-    uvicorn.run(create_app(token), host="127.0.0.1", port=args.port)
-
-
-if __name__ == "__main__":
-    main()
