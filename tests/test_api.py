@@ -32,6 +32,7 @@ class ApiTestCase(unittest.TestCase):
                 CONVERSATIONS_PATH=os.path.join(data, "conversations.json"),
                 CONVERSATION_NAMES_PATH=os.path.join(data, "conversation_names.json"),
                 CONVERSATION_UPDATED_PATH=os.path.join(data, "conversation_updated.json"),
+                EXCLUDED_SOURCES_PATH=os.path.join(data, "excluded_sources.json"),
                 SETTINGS_PATH=os.path.join(self.root, "settings.json"),
                 USER_ENV_PATH=os.path.join(self.root, ".env"),
             ),
@@ -73,7 +74,8 @@ class SurfaceTests(ApiTestCase):
             "status", "get_settings", "save_settings", "save_credentials", "list_models",
             "list_conversations", "create_conversation", "get_conversation",
             "rename_conversation", "delete_conversation", "ask", "refresh_index",
-            "list_documents", "add_files", "sync",
+            "list_documents", "search", "remove_document", "restore_document",
+            "add_files", "sync",
         })
 
 
@@ -229,6 +231,19 @@ class DocumentTests(ApiTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def indexed(self, source, ids):
+        """Make the store hold ``ids`` for ``source`` (and the file exist)."""
+        with open(os.path.join(self.documents, source), "w") as file:
+            file.write("text")
+        listing = self.vectorstore.get.return_value
+
+        def get(where=None, include=None):
+            if where:
+                return {"ids": ids if where == {"source": source} else []}
+            return listing
+
+        self.vectorstore.get.side_effect = get
+
     def test_lists_indexed_files_with_chunk_counts(self):
         body = self.api.list_documents()
 
@@ -269,6 +284,61 @@ class DocumentTests(ApiTestCase):
     def test_add_files_needs_a_file(self):
         with self.assertApiError("invalid"):
             self.api.add_files([])
+
+    def test_search_returns_passages_closest_first(self):
+        found = MagicMock(page_content="Revenue 4.82M", metadata={"source": "q3.pdf", "chunk_index": 2})
+        self.vectorstore.similarity_search_with_score.return_value = [(found, 0.12)]
+
+        body = self.api.search(" revenue ", k=500)
+
+        self.vectorstore.similarity_search_with_score.assert_called_once_with(
+            "revenue", k=api.MAX_SEARCH_RESULTS
+        )
+        self.assertEqual(body["results"], [
+            {"source": "q3.pdf", "chunk_index": 2, "text": "Revenue 4.82M", "distance": 0.12}
+        ])
+
+    def test_search_needs_a_query_and_a_number(self):
+        with self.assertApiError("invalid"):
+            self.api.search("  ")
+        with self.assertApiError("invalid"):
+            self.api.search("revenue", k="many")
+
+    def test_remove_drops_chunks_and_keeps_the_file(self):
+        self.indexed("a.md", ["a.md::0", "a.md::1"])
+
+        result = self.api.remove_document("a.md")
+
+        self.assertEqual(result, {"removed": "a.md", "chunks": 2})
+        self.vectorstore.delete.assert_called_once_with(ids=["a.md::0", "a.md::1"])
+        self.assertTrue(os.path.exists(os.path.join(self.documents, "a.md")))
+        self.assertEqual(self.api.list_documents()["removed"], ["a.md"])
+
+    def test_remove_unknown_file(self):
+        self.indexed("a.md", [])
+
+        with self.assertApiError("not_found"):
+            self.api.remove_document("nope.md")
+
+    def test_remove_refuses_paths_outside_the_folder(self):
+        for source in ("", "../secret.md", "/etc/hosts", "notes/../../x.md"):
+            with self.subTest(source=source), self.assertApiError("invalid"):
+                self.api.remove_document(source)
+
+    def test_restore_indexes_the_file_again(self):
+        self.indexed("a.md", ["a.md::0"])
+        self.api.remove_document("a.md")
+
+        with patch.object(api, "build_index") as build:
+            result = self.api.restore_document("a.md")
+
+        self.assertEqual(result["restored"], "a.md")
+        build.assert_called_once_with(self.vectorstore)
+        self.assertEqual(self.api.list_documents()["removed"], [])
+
+    def test_restore_only_removed_files(self):
+        with self.assertApiError("not_found"):
+            self.api.restore_document("a.md")
 
     def test_rejected_key_while_indexing(self):
         error = type("AuthenticationError", (Exception,), {})("bad key")

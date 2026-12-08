@@ -24,10 +24,18 @@ from types import SimpleNamespace
 import config
 import conversations
 import providers
-from indexer import SUPPORTED_EXTENSIONS, build_index, get_index_status, save_upload
+from indexer import (
+    SUPPORTED_EXTENSIONS,
+    build_index,
+    get_index_status,
+    load_excluded,
+    save_excluded,
+    save_upload,
+)
 
 SOURCE_URL = "https://github.com/JanithDisanayake/local_rag"
 SYNC_COMMANDS = ("setup", "status", "backup", "restore")
+MAX_SEARCH_RESULTS = 50
 
 
 class ApiError(Exception):
@@ -142,6 +150,14 @@ def _without_failed_turn(messages):
     if messages and messages[-1].get("role") == "user" and messages[-1]["content"] == question:
         messages = messages[:-1]
     return messages
+
+
+def _source(source):
+    """A file's path relative to the folder, as the index stores it."""
+    source = os.path.normpath((source or "").strip())
+    if not source or source == "." or os.path.isabs(source) or source.split(os.sep)[0] == "..":
+        raise InvalidInput("Give a file inside the folder.")
+    return source
 
 
 def _vectorstore():
@@ -328,8 +344,69 @@ class Api:
             "documents": [
                 {"source": source, "chunks": count} for source, count in sorted(chunks.items())
             ],
+            "removed": sorted(load_excluded()),
             "supported_extensions": list(SUPPORTED_EXTENSIONS),
         }
+
+    def search(self, query, k=None):
+        """Passages that match ``query``, closest first, without asking the model.
+
+        ``distance`` is the store's own measure: smaller is closer.
+        """
+        query = (query or "").strip()
+        if not query:
+            raise InvalidInput("Type something to search for.")
+        try:
+            k = int(k) if k else config.TOP_K
+        except (TypeError, ValueError):
+            raise InvalidInput("The number of results must be a number.") from None
+        k = max(1, min(k, MAX_SEARCH_RESULTS))
+        with _provider_errors():
+            found = _vectorstore().similarity_search_with_score(query, k=k)
+        return {
+            "query": query,
+            "results": [
+                {
+                    "source": document.metadata.get("source"),
+                    "chunk_index": document.metadata.get("chunk_index"),
+                    "text": document.page_content,
+                    "distance": float(distance),
+                }
+                for document, distance in found
+            ],
+        }
+
+    def remove_document(self, source):
+        """Take a file out of the index and stop indexing it.
+
+        The file stays in the folder; ``restore_document`` brings it back.
+        """
+        source = _source(source)
+        with _provider_errors():
+            vectorstore = _vectorstore()
+            ids = vectorstore.get(where={"source": source}).get("ids", [])
+        indexed = bool(ids)
+        if not indexed and not os.path.isfile(os.path.join(config.PROJECT_DIR, source)):
+            raise NotFound(f"{source} is not in this folder.")
+        with self._store_lock:
+            excluded = load_excluded()
+            excluded.add(source)
+            save_excluded(excluded)
+        if ids:
+            vectorstore.delete(ids=ids)
+        return {"removed": source, "chunks": len(ids)}
+
+    def restore_document(self, source, index=True):
+        """Index a removed file again."""
+        source = _source(source)
+        with self._store_lock:
+            excluded = load_excluded()
+            if source not in excluded:
+                raise NotFound(f"{source} was not removed.")
+            excluded.discard(source)
+            save_excluded(excluded)
+        status = self.refresh_index() if index else None
+        return {"restored": source, "index": status}
 
     def add_files(self, paths, index=True):
         """Copy files into the folder (never overwriting), then index them.
