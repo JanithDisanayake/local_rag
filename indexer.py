@@ -233,8 +233,28 @@ def read_pages(path):
     if ext == ".pdf":
         reader = PdfReader(path)
         return [(number, page.extract_text() or "") for number, page in enumerate(reader.pages, start=1)]
+    if ext == ".pptx":
+        return _pptx_slides(path)
     text = read_file(path)
     return None if text is None else [(1, text)]
+
+
+def _pptx_slides(path):
+    """``[(slide_number, text), ...]``: each slide's text boxes, table rows and speaker notes."""
+    import pptx  # only the service needs it (requirements-service.txt)
+
+    slides = []
+    for number, slide in enumerate(pptx.Presentation(path).slides, start=1):
+        lines = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                lines.append(shape.text_frame.text)
+            elif getattr(shape, "has_table", False) and shape.has_table:
+                lines.extend(" | ".join(c.text.strip() for c in row.cells) for row in shape.table.rows)
+        if slide.has_notes_slide:
+            lines.append("Notes: " + slide.notes_slide.notes_text_frame.text)
+        slides.append((number, "\n".join(line for line in lines if line.strip())))
+    return slides
 
 
 def detect_heading(text):

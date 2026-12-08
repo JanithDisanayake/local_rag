@@ -41,7 +41,7 @@ import vectorstore
 log = logging.getLogger("kavi.service")
 
 TENANT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-EXTENSIONS = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt", "text": ".txt", "md": ".md", "markdown": ".md", "web page": ".html", "html": ".html"}
+EXTENSIONS = {"pdf": ".pdf", "docx": ".docx", "pptx": ".pptx", "txt": ".txt", "text": ".txt", "md": ".md", "markdown": ".md", "web page": ".html", "html": ".html"}
 
 app = FastAPI(title="Local RAG · Kavi service", version="1.0")
 
@@ -207,6 +207,8 @@ def _extension_from(content_type, data):
         return ".pdf"
     if data.startswith(b"PK") and "word" in content_type:
         return ".docx"
+    if data.startswith(b"PK") and "presentation" in content_type:
+        return ".pptx"
     if content_type.startswith("text/"):
         return ".html" if "html" in content_type else ".txt"
     return ""
@@ -233,7 +235,7 @@ def _stage(req: IngestRequest, stage, **counts):
 def label_chunks(chunks, title, paged):
     """Start each chunk with its document title and section, so a passage like
     "Step 3: Do" is still found by a question about that document ("Session 5").
-    Only PDFs have real page numbers; other files carry none."""
+    Only PDFs (pages) and PowerPoint files (slides) have numbers; other files carry none."""
     for chunk in chunks:
         label = " › ".join(x for x in (title, chunk.get("chapter")) if x)
         if label and not chunk["text"].startswith(label):
@@ -267,7 +269,7 @@ def process(req: IngestRequest):
 
         _stage(req, "chunking", pages=len(pages))
         chunks = indexer.chunk_pages(pages, markdown=extension == ".md")
-        label_chunks(chunks, req.title, paged=extension == ".pdf")
+        label_chunks(chunks, req.title, paged=extension in (".pdf", ".pptx"))
         _stage(req, "embedding", pages=len(pages), chunks=len(chunks))
         metadata = {
             "tenant": tenant, "version_id": version_id,

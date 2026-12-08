@@ -72,7 +72,7 @@ class ServiceTestCase(unittest.TestCase):
     def ingest(self, tenant, version_id, text, **extra):
         self.documents[str(version_id)] = text.encode()
         body = {"tenant": tenant, "versionId": version_id, "version": extra.pop("version", 1),
-                "title": extra.pop("title", f"Doc {version_id}"), "type": "txt",
+                "title": extra.pop("title", f"Doc {version_id}"), "type": extra.pop("type", "txt"),
                 "contentUrl": f"{ADMIN}/api/rumi/versions/{version_id}/content",
                 "callback": f"{ADMIN}/api/rumi/versions/status", **extra}
         return self.client.post("/ingest", json=body, headers={"x-api-key": KEY})
@@ -135,6 +135,33 @@ class IngestAndSearchTests(ServiceTestCase):
         embedding = [c for c in self.callbacks if c.get("stage") == "embedding"][0]
         self.assertEqual(embedding["chunks"], self.callbacks[-1]["chunks"])
         self.assertEqual(self.callbacks[-1]["status"], "Processed")
+
+    def test_powerpoint_is_indexed_slide_by_slide(self):
+        import pptx
+        deck = pptx.Presentation()
+        for title, body in (("Photosynthesis", LONG), ("Respiration", "Cells release energy from glucose " * 40)):
+            slide = deck.slides.add_slide(deck.slide_layouts[1])
+            slide.shapes.title.text = title
+            slide.placeholders[1].text = body
+        deck.slides[1].notes_slide.notes_text_frame.text = "Ask about mitochondria"
+        folder = tempfile.mkdtemp(dir=self.tmp.name)
+        path = os.path.join(folder, "deck.pptx")
+        deck.save(path)
+        with open(path, "rb") as file:
+            data = file.read()
+        with patch.object(service, "_download", lambda req: (data, ".pptx")):
+            response = self.ingest("esoft", 21, "", title="Biology slides", type="pptx")
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.callbacks[-1]["status"], "Processed")
+        self.assertEqual(self.callbacks[-1]["pages"], 2)
+        found = self.search("esoft", [21], "mitochondria release energy").json()["chunks"]
+        self.assertTrue(found)
+        self.assertIn(2, [c["page"] for c in found])  # slide numbers stand in for pages
+
+    def test_powerpoint_type_is_known(self):
+        self.assertEqual(service.EXTENSIONS["pptx"], ".pptx")
+        self.assertEqual(service._extension_from(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation", b"PK\x03\x04"), ".pptx")
 
     def test_search_never_crosses_tenants_or_unlisted_versions(self):
         self.ingest("esoft", 1, LONG)
