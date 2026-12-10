@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Janith Disanayake and contributors
 import inspect
+import ntpath
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import config
@@ -331,6 +333,15 @@ class DocumentTests(ApiTestCase):
 
         with self.assertApiError("not_found"):
             self.api.remove_document("nope.md")
+
+    def test_windows_paths_outside_the_folder_are_refused(self):
+        windows = SimpleNamespace(path=ntpath, sep="\\")
+        with patch.object(api, "os", windows):
+            for source in ("/etc/hosts", "\\notes.md", "C:notes.md", "C:\\notes.md",
+                           "\\\\server\\share\\notes.md", "..\\notes.md", "a/../../b.md"):
+                with self.subTest(source=source), self.assertApiError("invalid"):
+                    api._source(source)
+            self.assertEqual(api._source("notes/plan.md"), "notes\\plan.md")
 
     def test_remove_refuses_paths_outside_the_folder(self):
         for source in ("", "../secret.md", "/etc/hosts", "notes/../../x.md"):
