@@ -25,8 +25,9 @@ from types import SimpleNamespace
 
 import config
 import providers
-from interface import conversations
+from interface import conversations, native
 from indexer import (
+    ODF_EXTENSIONS,
     SUPPORTED_EXTENSIONS,
     build_index,
     get_index_status,
@@ -38,6 +39,14 @@ from indexer import (
 SOURCE_URL = "https://github.com/JanithDisanayake/local_rag"
 SYNC_COMMANDS = ("setup", "status", "backup", "restore")
 MAX_SEARCH_RESULTS = 50
+
+# Opened in their default app. Other indexed types are source code, which the
+# default app may run instead of show (.py, .js, .sh), so those are only
+# shown in their folder.
+OPENABLE_EXTENSIONS = ODF_EXTENSIONS + (
+    ".pdf", ".docx", ".xlsx", ".pptx", ".rtf", ".csv", ".tsv", ".html", ".htm",
+    ".txt", ".md", ".markdown", ".rst", ".log", ".json", ".xml", ".yaml", ".yml",
+)
 
 
 class ApiError(Exception):
@@ -76,10 +85,15 @@ class LocalServerDown(ApiError):
     kind = "local_server"
 
 
+class Unavailable(ApiError):
+    """This way of running the app can't do it."""
+    kind = "unavailable"
+
+
 # --- Helpers -----------------------------------------------------------------
 
-def _folder():
-    path = os.path.normpath(config.PROJECT_DIR)
+def _folder(path=None):
+    path = os.path.normpath(path or config.PROJECT_DIR)
     return {"name": os.path.basename(path) or path, "path": path}
 
 
@@ -165,6 +179,18 @@ def _source(source):
     return source
 
 
+def _existing_file(source):
+    """The real path of an indexed-type file that is inside the folder."""
+    source = _source(source)
+    root = os.path.realpath(config.PROJECT_DIR)
+    path = os.path.realpath(os.path.join(root, source))
+    if not path.startswith(os.path.join(root, "")):  # a link that leads outside
+        raise InvalidInput("Give a file inside the folder.")
+    if not os.path.isfile(path) or not path.lower().endswith(SUPPORTED_EXTENSIONS):
+        raise NotFound(f"{source} isn't in the folder any more.")
+    return path
+
+
 def _vectorstore():
     from vectorstore import get_vectorstore  # loads Chroma and the embeddings
 
@@ -180,7 +206,9 @@ def _ask(thread_id, question, history):
 # --- The API -----------------------------------------------------------------
 
 class Api:
-    def __init__(self):
+    def __init__(self, choose_folder=None):
+        """``choose_folder()`` shows the native picker and returns a path or None."""
+        self._choose_folder = choose_folder
         # The server (or a bridge) calls methods from several threads at once.
         self._store_lock = threading.Lock()  # one writer at a time for the JSON files
         self._hydrated = set()               # threads whose history LangGraph already holds
@@ -458,6 +486,44 @@ class Api:
         ]
         status = self.refresh_index() if index else None
         return {"saved": saved, "index": status}
+
+    # --- The computer's own apps -------------------------------------------
+
+    def open_document(self, source):
+        """Open a file in its default app; source code is shown in its folder."""
+        path = _existing_file(source)
+        if path.lower().endswith(OPENABLE_EXTENSIONS):
+            native.open_path(path)
+            return {"action": "opened"}
+        native.reveal_path(path)
+        return {"action": "revealed"}
+
+    def reveal_document(self, source):
+        """Show a file in Finder, Explorer or the file manager."""
+        native.reveal_path(_existing_file(source))
+        return {"action": "revealed"}
+
+    def choose_folder(self):
+        """Show the native folder picker and switch to the folder chosen.
+
+        ``restarting`` means the server is about to restart on that folder, at
+        the same address.
+        """
+        if self._choose_folder is None:
+            raise Unavailable(
+                "Choosing a folder needs the app window. Without it, start Local RAG "
+                "with --folder PATH."
+            )
+        try:
+            path = self._choose_folder()
+        except (OSError, EOFError) as error:
+            raise Unavailable("The app window isn't answering.") from error
+        if not path:
+            return {"folder": None, "restarting": False}
+        return {
+            "folder": _folder(path),
+            "restarting": os.path.normpath(path) != os.path.normpath(config.PROJECT_DIR),
+        }
 
     # --- S3 Vectors backup ------------------------------------------------
 

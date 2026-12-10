@@ -76,8 +76,78 @@ class SurfaceTests(ApiTestCase):
             "list_conversations", "create_conversation", "get_conversation",
             "rename_conversation", "delete_conversation", "ask", "refresh_index",
             "list_documents", "search", "remove_document", "restore_document",
-            "add_files", "add_uploads", "sync",
+            "add_files", "add_uploads", "open_document", "reveal_document",
+            "choose_folder", "sync",
         })
+
+
+class NativeActionTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        for name in ("open_path", "reveal_path"):
+            patcher = patch.object(api.native, name)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def document(self, name):
+        path = os.path.join(self.documents, name)
+        with open(path, "w") as file:
+            file.write("x")
+        return os.path.realpath(path)
+
+    def test_documents_open_in_their_default_app(self):
+        path = self.document("plan.PDF")
+
+        self.assertEqual(self.api.open_document("plan.PDF"), {"action": "opened"})
+        self.open_path.assert_called_once_with(path)
+
+    def test_source_code_is_shown_not_opened_because_opening_may_run_it(self):
+        path = self.document("setup.js")
+
+        self.assertEqual(self.api.open_document("setup.js"), {"action": "revealed"})
+        self.open_path.assert_not_called()
+        self.reveal_path.assert_called_once_with(path)
+
+    def test_reveal_shows_the_file(self):
+        path = self.document("plan.md")
+
+        self.api.reveal_document("plan.md")
+
+        self.reveal_path.assert_called_once_with(path)
+
+    def test_only_existing_supported_files_inside_the_folder(self):
+        self.document("tool.exe")
+        outside = self.outside_file("secret.md")
+        with self.assertApiError("not_found"):
+            self.api.open_document("gone.md")
+        with self.assertApiError("not_found"):
+            self.api.open_document("tool.exe")
+        with self.assertApiError("invalid"):
+            self.api.open_document("../Downloads/secret.md")
+        if hasattr(os, "symlink") and os.name != "nt":
+            os.symlink(outside, os.path.join(self.documents, "link.md"))
+            with self.assertApiError("invalid"):
+                self.api.open_document("link.md")
+        self.open_path.assert_not_called()
+        self.reveal_path.assert_not_called()
+
+    def test_choose_folder_needs_the_window(self):
+        with self.assertApiError("unavailable"):
+            self.api.choose_folder()
+
+    def test_choose_folder_reports_the_folder_and_whether_it_restarts(self):
+        for path, restarting in ((self.elsewhere, True), (self.documents, False)):
+            result = Api(lambda path=path: path).choose_folder()
+            self.assertEqual(result["folder"]["path"], path)
+            self.assertEqual(result["restarting"], restarting)
+
+        self.assertEqual(
+            Api(lambda: None).choose_folder(), {"folder": None, "restarting": False}
+        )
+
+    def test_choose_folder_when_the_window_is_gone(self):
+        with self.assertApiError("unavailable"):
+            Api(MagicMock(side_effect=ConnectionRefusedError)).choose_folder()
 
 
 class ConversationTests(ApiTestCase):

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 import config
 from interface import api, server
-from interface.api import InvalidInput, LocalServerDown, NotFound, RejectedKey
+from interface.api import InvalidInput, LocalServerDown, NotFound, RejectedKey, Unavailable
 
 LOCAL = "http://127.0.0.1"
 TOKEN = "launch-token"
@@ -43,7 +43,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_accepts_the_token_cookie(self):
-        self.client.cookies.set(server.TOKEN_COOKIE, TOKEN)
+        self.client.cookies.set(f"{server.TOKEN_COOKIE}_80", TOKEN)
 
         self.assertEqual(self.client.get("/api/conversations").status_code, 200)
 
@@ -57,7 +57,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["location"], "/chat?x=1")
         cookie = response.headers["set-cookie"]
-        self.assertIn(f"{server.TOKEN_COOKIE}={TOKEN}", cookie)
+        self.assertIn(f"{server.TOKEN_COOKIE}_80={TOKEN}", cookie)
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=strict", cookie)
 
@@ -71,6 +71,31 @@ class AccessTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertNotIn("set-cookie", response.headers)
+
+    def test_two_servers_on_different_ports_keep_their_own_cookies(self):
+        # Browsers send a 127.0.0.1 cookie to every port.
+        names = []
+        for port in (8001, 8002):
+            response = self.client.get(
+                f"/?token={TOKEN}", headers={"host": f"127.0.0.1:{port}"}
+            )
+            names.append(response.headers["set-cookie"].split("=")[0])
+
+        self.assertEqual(names, ["localrag_token_8001", "localrag_token_8002"])
+
+    def test_refuses_pages_from_other_addresses_even_with_the_cookie(self):
+        # Another port on 127.0.0.1 is the same "site", so SameSite allows it.
+        headers = {server.TOKEN_HEADER: TOKEN, "host": "127.0.0.1:8765"}
+        for origin, status in (
+            ("http://127.0.0.1:8765", 200),
+            ("http://127.0.0.1:3000", 403),
+            ("https://evil.example", 403),
+            ("null", 403),
+        ):
+            response = self.client.get(
+                "/api/conversations", headers={**headers, "origin": origin}
+            )
+            self.assertEqual(response.status_code, status, origin)
 
     def test_refuses_other_host_names(self):
         # A web page that points its own domain at 127.0.0.1 (DNS rebinding)
@@ -120,6 +145,9 @@ class RouteTests(unittest.TestCase):
             ("POST", "/api/index/refresh", "refresh_index", (), {}),
             ("GET", "/api/documents", "list_documents", (), {}),
             ("DELETE", "/api/documents/notes/a b.md", "remove_document", ("notes/a b.md",), {}),
+            ("POST", "/api/documents/notes/a.md/open", "open_document", ("notes/a.md",), {}),
+            ("POST", "/api/documents/a.md/reveal", "reveal_document", ("a.md",), {}),
+            ("POST", "/api/folder/choose", "choose_folder", (), {}),
             ("POST", "/api/sync/status", "sync", ("status",), {}),
         ]
         for method, path, name, args, kwargs in cases:
@@ -158,6 +186,7 @@ class RouteTests(unittest.TestCase):
             (NotFound("gone"), 404),
             (RejectedKey("no"), 400),
             (LocalServerDown("down"), 502),
+            (Unavailable("no window"), 409),
         ):
             with self.subTest(error=type(error).__name__):
                 self.api.status.side_effect = error
@@ -167,6 +196,25 @@ class RouteTests(unittest.TestCase):
 
     def test_unknown_api_paths_are_not_found(self):
         self.assertEqual(self.client.get("/api/nothing").status_code, 404)
+
+
+class RunTests(unittest.TestCase):
+    def test_takes_the_token_out_of_the_environment_and_keeps_it_out_of_the_log(self):
+        with patch.dict(
+            os.environ, {"LOCALRAG_API_TOKEN": TOKEN, "LOCALRAG_LAUNCHER_PORT": "5"}
+        ), patch("uvicorn.run") as run, patch.object(
+            server.launcher_link, "choose_folder", return_value=None
+        ) as choose:
+            server.run(8765)
+            self.assertNotIn("LOCALRAG_API_TOKEN", os.environ)
+
+            running = client(run.call_args.args[0])
+            self.assertEqual(running.post("/api/folder/choose").status_code, 401)
+            running.post("/api/folder/choose", headers={server.TOKEN_HEADER: TOKEN})
+
+        choose.assert_called_once_with(5, TOKEN)
+        self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
+        self.assertFalse(run.call_args.kwargs["access_log"])
 
 
 class PageTests(unittest.TestCase):

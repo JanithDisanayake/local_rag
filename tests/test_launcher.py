@@ -5,9 +5,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import launcher
+from interface import launcher_link
 
 
 class LauncherTests(unittest.TestCase):
@@ -216,6 +217,107 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(command[0], sys.executable)
         self.assertEqual(Path(command[1]).name, "launcher.py")
         self.assertEqual(command[2:], ["--server", "8501"])
+
+
+class SessionTests(unittest.TestCase):
+    """What the server process is started with, for each interface."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        patcher = patch.object(launcher, "start_server")
+        self.start_server = patcher.start()
+        self.start_server.return_value.poll.return_value = 0  # nothing to stop
+        self.addCleanup(patcher.stop)
+
+    def session(self, **environ):
+        patcher = patch.dict(os.environ, environ, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return launcher.Session(self.root / "app")
+
+    def started_env(self):
+        return self.start_server.call_args.args[2]
+
+    def test_streamlit_is_the_default_and_gets_no_token(self):
+        session = self.session()
+        session.start(self.root / "Reports")
+
+        self.assertFalse(session.web_ui)
+        self.assertEqual(session.page_url, session.url)
+        self.assertNotIn(launcher_link.TOKEN_ENV, self.started_env())
+        with patch.object(launcher, "wait_until_ready") as wait:
+            session.wait_until_ready()
+        self.assertEqual(wait.call_args.kwargs["health"], "/_stcore/health")
+
+    def test_web_ui_gets_a_new_token_each_launch(self):
+        first, second = self.session(LOCALRAG_UI="web"), self.session(LOCALRAG_UI="web")
+        first.start(self.root / "Reports")
+
+        self.assertNotEqual(first.token, second.token)
+        self.assertEqual(self.started_env()[launcher_link.TOKEN_ENV], first.token)
+        self.assertEqual(first.page_url, f"{first.url}/?token={first.token}")
+        with patch.object(launcher, "wait_until_ready") as wait:
+            first.wait_until_ready()
+        self.assertEqual(wait.call_args.kwargs["health"], "/api/health")
+
+    def test_web_ui_keeps_its_address_when_the_folder_changes(self):
+        session = self.session(LOCALRAG_UI="web")
+        session.start(self.root / "Reports")
+        address = session.page_url
+        session.start(self.root / "Contracts")
+
+        self.assertEqual(session.page_url, address)
+        self.assertEqual(session.documents_dir, self.root / "Contracts")
+
+    def test_browser_mode_opens_the_address_with_the_token(self):
+        session = self.session(LOCALRAG_UI="web")
+        session.start(self.root / "Reports")
+        with patch.object(launcher, "wait_until_ready", return_value=True), patch.object(
+            launcher.webbrowser, "open"
+        ) as opened, patch("builtins.print"):
+            launcher.run_in_browser(session)
+
+        opened.assert_called_once_with(session.page_url)
+
+    def test_server_process_runs_the_chosen_interface(self):
+        with patch.dict(os.environ, {"LOCALRAG_UI": "web"}), patch.object(
+            launcher.sys, "stdin", None
+        ), patch("interface.server.run") as run:
+            launcher.run_server(8501)
+
+        run.assert_called_once_with(8501)
+
+
+class LauncherLinkTests(unittest.TestCase):
+    def test_server_gets_the_folder_the_window_chose(self):
+        answers = [Path("/docs/Reports"), None]
+        port = launcher_link.listen("secret", lambda reply: reply(answers.pop(0)))
+
+        self.assertEqual(
+            launcher_link.choose_folder(port, "secret"), str(Path("/docs/Reports"))
+        )
+        self.assertIsNone(launcher_link.choose_folder(port, "secret"))
+
+    def test_refuses_a_wrong_token_and_keeps_answering(self):
+        choose = MagicMock(side_effect=lambda reply: reply(None))
+        port = launcher_link.listen("secret", choose)
+
+        with self.assertRaises(launcher_link.AuthenticationError):
+            launcher_link.choose_folder(port, "guess")
+        choose.assert_not_called()
+        self.assertIsNone(launcher_link.choose_folder(port, "secret"))
+
+    def test_a_failing_picker_does_not_stop_the_link(self):
+        choose = MagicMock(side_effect=[RuntimeError("no window"), None])
+        port = launcher_link.listen("secret", choose)
+
+        with patch("builtins.print"):
+            for _ in range(2):
+                with self.assertRaises((EOFError, OSError)):
+                    launcher_link.choose_folder(port, "secret")
+        self.assertEqual(choose.call_count, 2)
 
 
 if __name__ == "__main__":
