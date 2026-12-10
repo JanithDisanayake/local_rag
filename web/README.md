@@ -54,7 +54,7 @@ src/
   index.css      Design tokens (light and dark), under shadcn/ui's names
   components/    Shared pieces; ui/ holds shadcn/ui components
   screens/       Chat (#63), Library (#64), Settings (#65)
-  lib/           Router, theme, loading, dates
+  lib/           Router, theme, loading, dates, conversations (threads.ts), citations
 ```
 
 - Add a shadcn/ui component with `npx shadcn@latest add NAME`.

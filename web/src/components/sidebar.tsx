@@ -1,6 +1,7 @@
 import { Library, MessageSquare, Plus, Settings } from "lucide-react";
 import { cn } from "cn";
 import type { ConversationSummary, Status } from "@/api";
+import { ConversationList } from "@/components/conversation-list";
 import { Link } from "@/components/link";
 import { Button } from "@/components/ui/button";
 import type { Route } from "@/lib/router";
@@ -20,9 +21,17 @@ interface SidebarProps {
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onNewConversation: () => void;
+  onConversationsChange: () => void;
 }
 
-export function Sidebar({ route, status, conversations, conversationsError, onNewConversation }: SidebarProps) {
+export function Sidebar({
+  route,
+  status,
+  conversations,
+  conversationsError,
+  onNewConversation,
+  onConversationsChange,
+}: SidebarProps) {
   const open = route.screen === "chat" ? route.conversation : null;
   return (
     <aside className="bg-muted flex min-h-0 flex-col gap-2 border-b p-3 sm:border-r sm:border-b-0">
@@ -46,25 +55,8 @@ export function Sidebar({ route, status, conversations, conversationsError, onNe
         })}
       </nav>
       <section aria-label="Conversations" className="hidden min-h-0 flex-1 flex-col sm:flex">
-        <h2 className="text-muted-foreground px-2.5 pb-1 text-[13px]">Conversations</h2>
-        {conversationsError && <p className="text-destructive px-2.5 text-sm">{conversationsError}</p>}
-        {conversations?.length === 0 && (
-          <p className="text-muted-foreground px-2.5 text-sm">Your conversations will show here.</p>
-        )}
-        <ul className="-m-1 flex flex-col gap-px overflow-y-auto p-1">
-          {conversations?.map(({ id, title }) => (
-            <li key={id}>
-              <Link
-                to={{ screen: "chat", conversation: id }}
-                title={title}
-                aria-current={id === open ? "page" : undefined}
-                className={cn(item, id === open && "bg-tint hover:bg-tint")}
-              >
-                <span className="truncate">{title}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        {conversationsError && <p className="text-destructive px-2.5 pb-1 text-sm">{conversationsError}</p>}
+        {conversations && <ConversationList conversations={conversations} open={open} onChange={onConversationsChange} />}
       </section>
     </aside>
   );

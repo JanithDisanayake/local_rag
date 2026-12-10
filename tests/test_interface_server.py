@@ -169,6 +169,10 @@ class RouteTests(unittest.TestCase):
         self.call(
             "POST", "/api/conversations/t1/ask", "ask", json={"question": "Why?"},
         ).assert_called_with("t1", "Why?", False)
+        self.call(
+            "POST", "/api/conversations/t1/ask", "ask", json={"replace": True},
+        ).assert_called_with("t1", "", True)
+        self.call("POST", "/api/conversations/t1/stop", "stop").assert_called_with("t1")
         self.call("GET", "/api/search?q=budget&k=3", "search").assert_called_with("budget", 3)
         self.call(
             "POST", "/api/documents/notes/a.md/restore?index=false", "restore_document",

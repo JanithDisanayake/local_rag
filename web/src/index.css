@@ -95,3 +95,58 @@
     outline-offset: 2px;
   }
 }
+
+@layer components {
+  .cite {
+    @apply bg-tint text-primary inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-sm px-1 align-[1px] text-xs font-bold;
+  }
+  /* Answers: what the model writes as Markdown. */
+  .markdown {
+    @apply leading-relaxed break-words;
+    > * + * {
+      @apply mt-3;
+    }
+    .cite {
+      @apply mx-0.5;
+    }
+    h1,
+    h2,
+    h3,
+    h4 {
+      @apply font-semibold text-balance;
+    }
+    h1,
+    h2 {
+      @apply text-lg;
+    }
+    ul,
+    ol {
+      @apply list-disc space-y-1 pl-5;
+    }
+    ol {
+      @apply list-decimal;
+    }
+    a {
+      @apply underline underline-offset-2;
+    }
+    blockquote {
+      @apply text-muted-foreground border-l-2 pl-3;
+    }
+    code {
+      @apply bg-muted rounded-sm px-1 py-0.5 font-mono text-[0.875em];
+    }
+    pre {
+      @apply bg-muted overflow-x-auto rounded-md border p-3 text-sm;
+    }
+    pre code {
+      @apply bg-transparent p-0;
+    }
+    table {
+      @apply text-sm;
+    }
+    th,
+    td {
+      @apply border-b px-3 py-1.5 text-left;
+    }
+  }
+}

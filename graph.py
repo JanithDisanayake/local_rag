@@ -12,7 +12,7 @@ conversation, and every answer is generated with that full history in view.
 
 from typing import Annotated, Sequence, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import MemorySaver
@@ -26,6 +26,8 @@ class RAGState(TypedDict):
     messages: Annotated[Sequence[BaseMessage], add_messages]
     context: str
     sources: list[str]
+    cite: bool             # number the passages and ask for [1], [2] in the answer
+    passages: list[dict]   # what was retrieved, in the order it is numbered
 
 
 def retrieve(state: RAGState):
@@ -34,11 +36,36 @@ def retrieve(state: RAGState):
     docs = get_vectorstore().similarity_search(question, k=config.TOP_K)
 
     if not docs:
-        return {"context": "No relevant information found in this project.", "sources": []}
+        return {
+            "context": "No relevant information found in this project.",
+            "sources": [],
+            "passages": [],
+        }
 
-    context = "\n\n".join(f"[{d.metadata['source']}]\n{d.page_content}" for d in docs)
+    context = "\n\n".join(
+        (f"[{number}] " if state.get("cite") else "")
+        + f"[{d.metadata['source']}]\n{d.page_content}"
+        for number, d in enumerate(docs, 1)
+    )
     sources = sorted({d.metadata["source"] for d in docs})
-    return {"context": context, "sources": sources}
+    passages = [
+        {
+            "source": d.metadata["source"],
+            "chunk_index": d.metadata.get("chunk_index"),
+            "text": d.page_content,
+        }
+        for d in docs
+    ]
+    return {"context": context, "sources": sources, "passages": passages}
+
+
+NAME_SOURCES = "Mention which source file information came from when you use the context. "
+CITE_PASSAGES = (
+    "The passages in the context are numbered. After each statement that uses one, "
+    "cite it by its number in square brackets, like [1] or [2][3]. Cite only "
+    "numbers in the context below; numbers in earlier answers meant other "
+    "passages. Don't add a list of sources at the end. "
+)
 
 
 def generate(state: RAGState):
@@ -49,8 +76,9 @@ def generate(state: RAGState):
     system = SystemMessage(content=(
         "Answer the user's question using the context below when it's relevant. "
         "If the context doesn't contain the answer, say you don't know rather "
-        "than guessing. Mention which source file information came from when "
-        "you use the context. You also have the ongoing conversation history - "
+        "than guessing. "
+        + (CITE_PASSAGES if state.get("cite") and state.get("passages") else NAME_SOURCES)
+        + "You also have the ongoing conversation history - "
         "use it to understand follow-up questions.\n\n"
         f"Context:\n{state['context']}"
     ))
@@ -71,6 +99,7 @@ _builder.add_edge("generate", END)
 
 _memory = MemorySaver()
 graph = _builder.compile(checkpointer=_memory)
+_graph_without_memory = _builder.compile()
 
 
 def _extract_text(content):
@@ -88,18 +117,31 @@ def _extract_text(content):
     return "\n".join(parts).strip()
 
 
-def ask(thread_id: str, question: str, history=None):
-    """Ask a question within a given conversation thread. Returns (answer, sources)."""
-    from langchain_core.messages import AIMessage, HumanMessage
-
+def _messages(question, history):
     messages = []
     for message in history or []:
         message_type = AIMessage if message["role"] == "assistant" else HumanMessage
         messages.append(message_type(content=message["content"]))
-    messages.append(HumanMessage(content=question))
+    return [*messages, HumanMessage(content=question)]
 
+
+def answer_with_citations(question: str, history=None):
+    """Answer with [1], [2] marks. Returns ``(answer, passages)``, numbered from 1.
+
+    ``history`` is the whole conversation so far. Nothing is remembered between
+    calls, so a question can be edited or asked again without its old version
+    staying in the model's view.
+    """
+    result = _graph_without_memory.invoke(
+        {"messages": _messages(question, history), "cite": True}
+    )
+    return _extract_text(result["messages"][-1].content), result.get("passages", [])
+
+
+def ask(thread_id: str, question: str, history=None):
+    """Ask a question within a given conversation thread. Returns (answer, sources)."""
     result = graph.invoke(
-        {"messages": messages},
+        {"messages": _messages(question, history)},
         config={"configurable": {"thread_id": thread_id}},
     )
     answer = _extract_text(result["messages"][-1].content)

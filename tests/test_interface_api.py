@@ -3,6 +3,7 @@
 import inspect
 import ntpath
 import os
+import threading
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -77,7 +78,7 @@ class SurfaceTests(ApiTestCase):
             "rename_conversation", "delete_conversation", "ask", "refresh_index",
             "list_documents", "search", "remove_document", "restore_document",
             "add_files", "add_uploads", "open_document", "reveal_document",
-            "choose_folder", "sync",
+            "choose_folder", "sync", "stop",
         })
 
 
@@ -178,7 +179,7 @@ class ConversationTests(ApiTestCase):
 
     def test_list_is_newest_first_and_titled_by_first_question(self):
         conversations.set_messages("old", [{"role": "user", "content": "Older question"}])
-        conversations.set_messages("new", [{"role": "user", "content": "x" * 50}])
+        conversations.set_messages("new", [{"role": "user", "content": "x" * 200}])
 
         listed = self.api.list_conversations()
 
@@ -200,46 +201,101 @@ class AskTests(ApiTestCase):
         super().setUp()
         self.thread_id = self.api.create_conversation()["id"]
 
-    def test_saves_question_and_answer(self):
-        with patch.object(api, "_ask", return_value=("4.82M", ["q3.pdf"])) as ask:
+    def contents(self):
+        return [m["content"] for m in conversations.get_messages(self.thread_id)]
+
+    def test_saves_question_answer_and_passages(self):
+        passage = {"source": "q3.pdf", "chunk_index": 2, "text": "Revenue " * 100}
+        with patch.object(api, "_answer", return_value=("4.82M [1]", [passage])) as answer:
             reply = self.api.ask(self.thread_id, "Q3 revenue?")
 
-        self.assertEqual(reply, {"role": "assistant", "content": "4.82M", "sources": ["q3.pdf"]})
+        self.assertEqual(reply["content"], "4.82M [1]")
+        self.assertEqual(reply["sources"], ["q3.pdf"])  # what the Streamlit app shows
+        self.assertEqual(reply["passages"][0]["chunk_index"], 2)
+        self.assertEqual(len(reply["passages"][0]["text"]), api.SNIPPET_LENGTH)
         self.assertEqual(
             conversations.get_messages(self.thread_id),
             [{"role": "user", "content": "Q3 revenue?"}, reply],
         )
-        ask.assert_called_once_with(self.thread_id, "Q3 revenue?", None)
+        answer.assert_called_once_with("Q3 revenue?", [])
 
-    def test_sends_saved_history_once_after_a_restart(self):
+    def test_history_leaves_out_questions_that_got_no_answer(self):
         conversations.set_messages(
             "saved",
             [
+                {"role": "user", "content": "Kept"},
+                {"role": "assistant", "content": "Yes"},
                 {"role": "user", "content": "Earlier"},
                 {"role": "assistant", "content": "Failed", "retry_question": "Earlier"},
             ],
         )
-        with patch.object(api, "_ask", return_value=("ok", [])) as ask:
+        with patch.object(api, "_answer", return_value=("ok", [])) as answer:
             self.api.ask("saved", "Next")
             self.api.ask("saved", "Again")
 
-        # Failed answers are not sent to the model as history.
-        self.assertEqual(ask.call_args_list[0].args[2], [{"role": "user", "content": "Earlier"}])
-        self.assertIsNone(ask.call_args_list[1].args[2])
-
-    def test_failure_is_saved_and_retry_replaces_it(self):
-        with patch.object(api, "_ask", side_effect=RuntimeError("timed out")):
-            failed = self.api.ask(self.thread_id, "Q3?")
-        with patch.object(api, "_ask", return_value=("fine", [])) as ask:
-            retried = self.api.ask(self.thread_id, retry=True)
-
-        self.assertEqual(failed["retry_question"], "Q3?")
-        self.assertIn("timed out", failed["content"])
-        self.assertEqual(ask.call_args.args[1], "Q3?")
         self.assertEqual(
-            [m["content"] for m in conversations.get_messages(self.thread_id)], ["Q3?", "fine"]
+            [[m["content"] for m in call.args[1]] for call in answer.call_args_list],
+            [["Kept", "Yes"], ["Kept", "Yes", "Next", "ok"]],
         )
-        self.assertEqual(retried["content"], "fine")
+
+    def test_failure_is_saved_and_asking_again_replaces_it(self):
+        with patch.object(api, "_answer", side_effect=RuntimeError("timed out")):
+            failed = self.api.ask(self.thread_id, "Q3?")
+        with patch.object(api, "_answer", return_value=("fine", [])) as answer:
+            self.api.ask(self.thread_id, replace=True)
+
+        self.assertEqual((failed["retry_question"], failed["error"]), ("Q3?", "error"))
+        self.assertIn("timed out", failed["content"])
+        answer.assert_called_once_with("Q3?", [])
+        self.assertEqual(self.contents(), ["Q3?", "fine"])
+
+    def test_failures_settings_can_fix_say_so(self):
+        for error, kind in (
+            (providers.ProviderConfigurationError("no key"), "configuration"),
+            (providers.LocalServerError("not running"), "local_server"),
+        ):
+            with patch.object(api, "_answer", side_effect=error):
+                self.assertEqual(self.api.ask(self.thread_id, "Q?")["error"], kind)
+
+    def test_edited_question_replaces_only_the_last_turn(self):
+        with patch.object(api, "_answer", side_effect=[("a1", []), ("a2", []), ("a3", [])]) as answer:
+            self.api.ask(self.thread_id, "First")
+            self.api.ask(self.thread_id, "Second")
+            self.api.ask(self.thread_id, "Second, edited", replace=True)
+
+        self.assertEqual(self.contents(), ["First", "a1", "Second, edited", "a3"])
+        self.assertEqual([m["content"] for m in answer.call_args.args[1]], ["First", "a1"])
+
+    def test_stop_saves_the_question_and_drops_the_late_answer(self):
+        started, finish, replies = threading.Event(), threading.Event(), []
+
+        def slow(question, history):
+            started.set()
+            finish.wait(5)
+            return "too late", []
+
+        with patch.object(api, "_answer", side_effect=slow):
+            asking = threading.Thread(target=lambda: replies.append(self.api.ask(self.thread_id, "Q?")))
+            asking.start()
+            self.assertTrue(started.wait(5))
+            with self.assertApiError("unavailable"):
+                self.api.ask(self.thread_id, "Another at the same time")
+            stopped = self.api.stop(self.thread_id)
+            with patch.object(api, "_answer", return_value=("next", [])):
+                self.api.ask(self.thread_id, "Next?")
+            finish.set()
+            asking.join(5)
+
+        self.assertEqual((stopped["error"], stopped["retry_question"]), ("stopped", "Q?"))
+        self.assertEqual(replies, [stopped])
+        self.assertEqual(self.contents(), ["Q?", "Stopped.", "Next?", "next"])
+
+    def test_stop_without_a_running_question(self):
+        self.assertIsNone(self.api.stop(self.thread_id))
+
+    def test_nothing_to_ask_again_in_an_empty_conversation(self):
+        with self.assertApiError("invalid"):
+            self.api.ask(self.thread_id, replace=True)
 
     def test_empty_question_is_refused(self):
         with self.assertApiError("invalid"):

@@ -66,10 +66,21 @@ export interface ConversationSummary {
   message_count: number;
 }
 
+/** A piece of a file the answer was based on. `[1]` in the answer is the first. */
+export interface Passage {
+  source: string;
+  chunk_index: number | null;
+  text: string;
+}
+
 export interface Message {
   role: "user" | "assistant";
   content: string;
   sources?: string[];
+  /** Missing on answers from the Streamlit app, which have only `sources`. */
+  passages?: Passage[];
+  /** Why there is no answer. */
+  error?: ApiErrorKind | "stopped";
   /** Set on an answer that failed: the question to ask again. */
   retry_question?: string;
 }
@@ -91,8 +102,8 @@ export interface SearchResults {
 }
 
 export interface AskOptions {
-  /** Ask a failed last question again. */
-  retry?: boolean;
+  /** Put this question in place of the last one and its answer. */
+  replace?: boolean;
   signal?: AbortSignal;
   onSources?: (sources: string[]) => void;
   onToken?: (text: string) => void;

@@ -39,6 +39,7 @@ from indexer import (
 SOURCE_URL = "https://github.com/JanithDisanayake/local_rag"
 SYNC_COMMANDS = ("setup", "status", "backup", "restore")
 MAX_SEARCH_RESULTS = 50
+SNIPPET_LENGTH = 400  # of each passage, saved with the answer
 
 # Opened in their default app. Other indexed types are source code, which the
 # default app may run instead of show (.py, .js, .sh), so those are only
@@ -157,15 +158,27 @@ def _provider_errors():
         raise mapped from error
 
 
-def _without_failed_turn(messages):
-    """Drop a failed last answer and the question it failed on."""
-    if not messages or not messages[-1].get("retry_question"):
-        return messages
-    question = messages[-1]["retry_question"]
-    messages = messages[:-1]
-    if messages and messages[-1].get("role") == "user" and messages[-1]["content"] == question:
-        messages = messages[:-1]
+def _without_last_turn(messages):
+    """Drop the last question and whatever answered it."""
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "user":
+            return messages[:index]
     return messages
+
+
+def _answered(messages):
+    """The history to send to the model: without questions that got no answer."""
+    history = []
+    for message in messages:
+        if message.get("retry_question"):
+            history = _without_last_turn(history)
+        else:
+            history.append(message)
+    return history
+
+
+def _last_question(messages):
+    return next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
 
 
 def _source(source):
@@ -197,10 +210,10 @@ def _vectorstore():
     return get_vectorstore()
 
 
-def _ask(thread_id, question, history):
-    from graph import ask  # imports LangGraph; kept out of start-up
+def _answer(question, history):
+    from graph import answer_with_citations  # imports LangGraph; kept out of start-up
 
-    return ask(thread_id, question, history=history)
+    return answer_with_citations(question, history)
 
 
 # --- The API -----------------------------------------------------------------
@@ -211,7 +224,7 @@ class Api:
         self._choose_folder = choose_folder
         # The server (or a bridge) calls methods from several threads at once.
         self._store_lock = threading.Lock()  # one writer at a time for the JSON files
-        self._hydrated = set()               # threads whose history LangGraph already holds
+        self._running = {}                   # conversation id -> the turn being answered
 
     # --- Status, settings and keys ---------------------------------------
 
@@ -294,7 +307,6 @@ class Api:
     def create_conversation(self):
         with self._store_lock:
             thread_id = conversations.create()
-        self._hydrated.add(thread_id)
         return {"id": thread_id}
 
     def get_conversation(self, thread_id):
@@ -312,49 +324,86 @@ class Api:
         with self._store_lock:
             if not conversations.delete(thread_id):
                 raise NotFound("No such conversation.")
-        self._hydrated.discard(thread_id)
         return {"deleted": thread_id}
 
-    def ask(self, thread_id, question="", retry=False):
+    def ask(self, thread_id, question="", replace=False):
         """Answer a question in a conversation and save both turns.
 
-        With ``retry``, a failed last answer and its question are dropped and
-        the question asked again. Returns the saved answer; a failed one
-        carries ``retry_question``, as in the Streamlit app.
+        With ``replace``, the last question and its answer make way for this
+        one: an edited question, or with no ``question`` the same one again.
+
+        Returns the saved answer. Its ``[1]``, ``[2]`` marks are numbers in
+        ``passages``. A failed one has ``error`` (an ApiError kind) and
+        ``retry_question``, which the Streamlit app reads.
         """
         messages = self._messages_or_error(thread_id)
         question = (question or "").strip()
-        if retry and messages and messages[-1].get("retry_question"):
-            question = question or messages[-1]["retry_question"]
-            messages = _without_failed_turn(messages)
+        if replace:
+            question = question or _last_question(messages)
+            messages = _without_last_turn(messages)
         if not question:
             raise InvalidInput("Ask a question.")
 
-        history = None
-        if thread_id not in self._hydrated:
-            history = [m for m in messages if not m.get("retry_question")]
+        turn = {"question": question, "replace": replace, "stopped": None}
+        with self._store_lock:
+            if thread_id in self._running:
+                raise Unavailable("This conversation is still waiting for an answer.")
+            self._running[thread_id] = turn
         try:
-            answer, sources = _ask(thread_id, question, history)
-            reply = {"role": "assistant", "content": answer, "sources": sources}
-            self._hydrated.add(thread_id)
+            reply = self._reply(question, _answered(messages))
+            with self._store_lock:
+                # Stopped meanwhile: that is saved already, so drop this answer.
+                return turn["stopped"] or self._save_turn(thread_id, turn, reply)
+        finally:
+            with self._store_lock:
+                if self._running.get(thread_id) is turn:
+                    del self._running[thread_id]
+
+    def stop(self, thread_id):
+        """Stop waiting for an answer. Returns what is saved in its place, or None.
+
+        The model call itself runs on, unseen, until answers are streamed (#59).
+        """
+        with self._store_lock:
+            turn = self._running.pop(thread_id, None)
+            if turn is None:
+                return None
+            turn["stopped"] = {
+                "role": "assistant", "content": "Stopped.", "sources": [],
+                "error": "stopped", "retry_question": turn["question"],
+            }
+            return self._save_turn(thread_id, turn, turn["stopped"])
+
+    def _reply(self, question, history):
+        try:
+            answer, passages = _answer(question, history)
         except Exception as error:
             text = f"I couldn't answer that: {error}"
             if providers.is_rejected_key(error):
                 text += " - check the API key in Settings."
-            reply = {
+            mapped = _provider_error(error)
+            return {
                 "role": "assistant", "content": text, "sources": [],
+                "error": mapped.kind if mapped else "error",
                 "retry_question": question,
             }
+        return {
+            "role": "assistant",
+            "content": answer,
+            "sources": sorted({p["source"] for p in passages}),
+            "passages": [{**p, "text": p["text"][:SNIPPET_LENGTH]} for p in passages],
+        }
 
-        with self._store_lock:
-            latest = conversations.get_messages(thread_id)
-            if latest is None:  # deleted while the answer was on its way
-                raise NotFound("No such conversation.")
-            if retry:
-                latest = _without_failed_turn(latest)
-            conversations.set_messages(
-                thread_id, [*latest, {"role": "user", "content": question}, reply]
-            )
+    def _save_turn(self, thread_id, turn, reply):
+        """Add a question and its reply. Call with the store lock held."""
+        messages = conversations.get_messages(thread_id)
+        if messages is None:  # deleted while the answer was on its way
+            raise NotFound("No such conversation.")
+        if turn["replace"]:
+            messages = _without_last_turn(messages)
+        conversations.set_messages(
+            thread_id, [*messages, {"role": "user", "content": turn["question"]}, reply]
+        )
         return reply
 
     # --- Index and documents ---------------------------------------------
