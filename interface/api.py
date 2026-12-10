@@ -181,7 +181,7 @@ def _existing_file(source):
     source = _source(source)
     root = os.path.realpath(config.PROJECT_DIR)
     path = os.path.realpath(os.path.join(root, source))
-    if os.path.commonpath([root, path]) != root:  # a link that leads outside
+    if not path.startswith(os.path.join(root, "")):  # a link that leads outside
         raise InvalidInput("Give a file inside the folder.")
     if not os.path.isfile(path) or not path.lower().endswith(SUPPORTED_EXTENSIONS):
         raise NotFound(f"{source} isn't in the folder any more.")
