@@ -4,6 +4,7 @@ import { MessageScreen } from "@/components/message-screen";
 import { Sidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { navigate, useRoute } from "@/lib/router";
+import { onSaved } from "@/lib/threads";
 import { useLoad } from "@/lib/use-load";
 import { ChatScreen } from "@/screens/chat";
 import { LibraryScreen } from "@/screens/library";
@@ -15,10 +16,13 @@ export function App() {
   const conversations = useLoad(api.conversations);
   const [createError, setCreateError] = useState<string | null>(null);
   const folder = status.data?.folder.name;
+  const reloadConversations = conversations.reload;
 
   useEffect(() => {
     document.title = folder ? `${folder} · Local RAG` : "Local RAG";
   }, [folder]);
+
+  useEffect(() => onSaved(reloadConversations), [reloadConversations]);
 
   async function newConversation() {
     try {
@@ -48,13 +52,11 @@ export function App() {
         conversations={conversations.data}
         conversationsError={createError ?? conversations.error?.message ?? null}
         onNewConversation={newConversation}
+        onConversationsChange={conversations.reload}
       />
       <main className="min-h-0 overflow-y-auto">
         {route.screen === "chat" && (
-          <ChatScreen
-            folder={status.data.folder.name}
-            title={conversations.data?.find(({ id }) => id === open)?.title ?? null}
-          />
+          <ChatScreen key={open} conversation={open} status={status.data} onSettingsChange={status.reload} />
         )}
         {route.screen === "library" && <LibraryScreen />}
         {route.screen === "settings" && <SettingsScreen />}

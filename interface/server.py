@@ -91,7 +91,7 @@ class RenameIn(BaseModel):
 
 class AskIn(BaseModel):
     question: str = ""
-    retry: bool = False
+    replace: bool = False
 
 
 # --- Helpers -----------------------------------------------------------------
@@ -222,7 +222,11 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
 
     @app.post("/api/conversations/{thread_id}/ask")
     def ask(thread_id: str, body: AskIn):
-        return api.ask(thread_id, body.question, body.retry)
+        return api.ask(thread_id, body.question, body.replace)
+
+    @app.post("/api/conversations/{thread_id}/stop")
+    def stop(thread_id: str):
+        return api.stop(thread_id)
 
     # --- Index, documents and search -------------------------------------
 

@@ -17,9 +17,22 @@ const documents = [
 const removed: string[] = [];
 const answer: Message = {
   role: "assistant",
-  content:
-    "Q3 revenue was **$4.82M against a $4.50M plan**, about 7% ahead. Most of the gain came from two enterprise renewals that closed in September instead of Q4.",
-  sources: ["q3-summary.pdf", "notes/board-update.docx"],
+  content: `Q3 revenue was **$4.82M against a $4.50M plan**, about 7% ahead [1]. Two things explain the gap:
+
+- Two enterprise renewals closed in September instead of Q4 [2].
+- Services revenue was 4% *below* plan, which hid part of the gain [1][3].
+
+| | Plan | Actual |
+|---|---|---|
+| Subscriptions | $3.90M | $4.24M |
+| Services | $0.60M | $0.58M |`,
+  sources: ["finance/forecast.xlsx", "notes/board-update.docx", "q3-summary.pdf"],
+  passages: [
+    { source: "q3-summary.pdf", chunk_index: 1, text: "Revenue closed at $4.82M against a $4.50M plan. Subscriptions were ahead; services came in 4% below plan." },
+    { source: "notes/board-update.docx", chunk_index: 4, text: "Two enterprise renewals moved from Q4 into September, worth $0.31M together." },
+    { source: "finance/forecast.xlsx", chunk_index: 12, text: "Services | Plan 0.60 | Actual 0.58 | Variance -4%" },
+    { source: "slides/all-hands-oct.pptx", chunk_index: 0, text: "Q3 in one slide: ahead of plan, thanks to everyone." },
+  ],
 };
 
 let nextId = 1;
@@ -32,7 +45,7 @@ const make = (title: string, minutes: number, messages: Message[]): Conversation
   messages,
 });
 let conversations = [
-  make("How did Q3 revenue compare wit", 4, [
+  make("How did Q3 revenue compare with the plan, and why?", 4, [
     { role: "user", content: "How did Q3 revenue compare with the plan, and why?" },
     answer,
   ]),
@@ -43,7 +56,13 @@ let conversations = [
   ]),
   make("What changed in pricing v4?", 60 * 24 * 9, [
     { role: "user", content: "What changed in pricing v4?" },
-    answer,
+    {
+      role: "assistant",
+      content: "I couldn't answer that: the key was not accepted - check the API key in Settings.",
+      sources: [],
+      error: "rejected_key",
+      retry_question: "What changed in pricing v4?",
+    },
   ]),
 ];
 
@@ -59,6 +78,17 @@ function find(id: string) {
   const found = conversations.find((item) => item.id === id);
   if (!found) throw new ApiError("not_found", "No such conversation.");
   return found;
+}
+
+let waiting: { id: string; kept: Message[]; asked: string } | null = null;
+
+function save(id: string, kept: Message[], question: string, reply: Message) {
+  const target = find(id);
+  target.messages = [...kept, { role: "user", content: question }, reply];
+  target.message_count = target.messages.length;
+  target.updated = ago(0);
+  if (!target.name) target.title = target.messages[0]?.content.slice(0, 80) ?? target.title;
+  return reply;
 }
 
 export const fakeApi: Api = {
@@ -91,7 +121,7 @@ export const fakeApi: Api = {
   saveCredentials: async (credentials) => ({ saved: Object.keys(credentials).sort() }),
   models: async () => ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"],
 
-  conversations: async () => [...conversations],
+  conversations: async () => conversations.map((item) => ({ ...item })),
   createConversation: async () => {
     const empty = conversations.find((item) => !item.messages.length);
     if (empty) return { id: empty.id };
@@ -99,30 +129,44 @@ export const fakeApi: Api = {
     conversations = [created, ...conversations];
     return { id: created.id };
   },
-  conversation: async (id) => find(id),
+  conversation: async (id) => ({ ...find(id) }),
   renameConversation: async (id, name) =>
     Object.assign(find(id), {
       name,
-      title: name || find(id).messages[0]?.content.slice(0, 30) || "New conversation",
+      title: name || find(id).messages[0]?.content.slice(0, 80) || "New conversation",
     }),
   deleteConversation: async (id) => {
     find(id);
     conversations = conversations.filter((item) => item.id !== id);
     return { deleted: id };
   },
-  ask: async (id, question, { signal, onSources, onToken } = {}) => {
+  ask: async (id, question, { replace, signal, onSources, onToken } = {}) => {
     const target = find(id);
-    await wait(400);
+    const kept = replace ? target.messages.slice(0, -2) : target.messages;
+    const asked = question || (target.messages.at(-2)?.content ?? "");
+    waiting = { id, kept, asked };
+    await wait(900);
+    signal?.throwIfAborted();
     onSources?.(answer.sources ?? []);
     for (const word of answer.content.split(/(?<= )/)) {
-      signal?.throwIfAborted();
       await wait(40);
+      signal?.throwIfAborted();
       onToken?.(word);
     }
-    target.messages = [...target.messages, { role: "user", content: question }, answer];
-    target.message_count = target.messages.length;
-    if (!target.name) target.title = target.messages[0]?.content.slice(0, 30) ?? target.title;
-    return answer;
+    waiting = null;
+    return save(id, kept, asked, answer);
+  },
+  stopAnswer: async (id) => {
+    if (waiting?.id !== id) return null;
+    const { kept, asked } = waiting;
+    waiting = null;
+    return save(id, kept, asked, {
+      role: "assistant",
+      content: "Stopped.",
+      sources: [],
+      error: "stopped",
+      retry_question: asked,
+    });
   },
 
   refreshIndex: async () => {

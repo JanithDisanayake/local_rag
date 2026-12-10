@@ -89,11 +89,11 @@ export async function* readEvents(body: ReadableStream<Uint8Array>) {
  * the server streams, it sends the whole answer as JSON, which works too.
  */
 async function ask(id: string, question: string, options: AskOptions = {}): Promise<Message> {
-  const { retry = false, signal, onSources, onToken } = options;
+  const { replace = false, signal, onSources, onToken } = options;
   const response = await send(
     "POST",
     `/conversations/${encodeURIComponent(id)}/ask`,
-    { question, retry },
+    { question, replace },
     { signal, headers: { Accept: "text/event-stream, application/json" } },
   );
   if (!response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
@@ -133,6 +133,8 @@ const serverApi = {
     request<Conversation>("PATCH", conversation(id), { name }),
   deleteConversation: (id: string) => request<{ deleted: string }>("DELETE", conversation(id)),
   ask,
+  /** Resolves to what was saved instead of an answer, or null if none was awaited. */
+  stopAnswer: (id: string) => request<Message | null>("POST", `${conversation(id)}/stop`),
 
   refreshIndex: () => request<IndexStatus>("POST", "/index/refresh"),
   documents: () => request<Documents>("GET", "/documents"),

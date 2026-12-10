@@ -65,7 +65,8 @@ including other local ports, are refused.
 | `GET /api/providers/{id}/models` | `list_models` |
 | `GET` / `POST /api/conversations` | `list_conversations` / `create_conversation` |
 | `GET` / `PATCH` / `DELETE /api/conversations/{id}` | `get_conversation` / `rename_conversation` / `delete_conversation` |
-| `POST /api/conversations/{id}/ask` | `ask` |
+| `POST /api/conversations/{id}/ask` | `ask` (`replace: true` puts this question in place of the last one; without a `question` it asks the last one again) |
+| `POST /api/conversations/{id}/stop` | `stop` (stop waiting for the answer) |
 | `POST /api/index/refresh` | `refresh_index` |
 | `GET /api/documents` | `list_documents` |
 | `POST /api/documents` (multipart `files`) | `add_uploads` |

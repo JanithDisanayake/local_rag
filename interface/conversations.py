@@ -10,7 +10,9 @@ has always used so existing history keeps working:
 * ``conversation_updated.json``: ``{thread_id: ISO time of last change}``
 
 A message is ``{"role": "user" | "assistant", "content": str}``; answers also
-carry ``"sources"``, and a failed answer carries ``"retry_question"``.
+carry ``"sources"``, and a failed answer carries ``"retry_question"``. This
+interface adds ``"passages"`` (what ``[1]``, ``[2]`` in an answer point to) and
+``"error"`` (why there is no answer).
 """
 
 import json
@@ -21,7 +23,7 @@ from datetime import datetime, timezone
 import config
 
 UNTITLED = "New conversation"
-TITLE_LENGTH = 30
+TITLE_LENGTH = 80  # the interface shortens it to fit
 
 
 def _load(path):
