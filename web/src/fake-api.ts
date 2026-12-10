@@ -80,7 +80,7 @@ function find(id: string) {
   return found;
 }
 
-let waiting: { id: string; kept: Message[]; asked: string } | null = null;
+let waiting: { id: string; kept: Message[]; asked: string; text: string } | null = null;
 
 function save(id: string, kept: Message[], question: string, reply: Message) {
   const target = find(id);
@@ -140,17 +140,18 @@ export const fakeApi: Api = {
     conversations = conversations.filter((item) => item.id !== id);
     return { deleted: id };
   },
-  ask: async (id, question, { replace, signal, onSources, onToken } = {}) => {
+  ask: async (id, question, { replace, signal, onPassages, onToken } = {}) => {
     const target = find(id);
     const kept = replace ? target.messages.slice(0, -2) : target.messages;
     const asked = question || (target.messages.at(-2)?.content ?? "");
-    waiting = { id, kept, asked };
+    waiting = { id, kept, asked, text: "" };
     await wait(900);
     signal?.throwIfAborted();
-    onSources?.(answer.sources ?? []);
+    onPassages?.(answer.passages ?? []);
     for (const word of answer.content.split(/(?<= )/)) {
       await wait(40);
       signal?.throwIfAborted();
+      if (waiting) waiting.text += word;
       onToken?.(word);
     }
     waiting = null;
@@ -158,8 +159,9 @@ export const fakeApi: Api = {
   },
   stopAnswer: async (id) => {
     if (waiting?.id !== id) return null;
-    const { kept, asked } = waiting;
+    const { kept, asked, text } = waiting;
     waiting = null;
+    if (text) return save(id, kept, asked, { ...answer, content: text.trim(), stopped: true });
     return save(id, kept, asked, {
       role: "assistant",
       content: "Stopped.",

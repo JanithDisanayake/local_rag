@@ -12,7 +12,7 @@ has always used so existing history keeps working:
 A message is ``{"role": "user" | "assistant", "content": str}``; answers also
 carry ``"sources"``, and a failed answer carries ``"retry_question"``. This
 interface adds ``"passages"`` (what ``[1]``, ``[2]`` in an answer point to) and
-``"error"`` (why there is no answer).
+``"error"`` (why there is no answer) or ``"stopped"`` (it was cut short).
 """
 
 import json
