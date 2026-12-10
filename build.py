@@ -35,6 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "LocalRAG"
 MACOS_ENTITLEMENTS = ROOT / "packaging" / "macos" / "entitlements.plist"
+WEB_DIST = ROOT / "web" / "dist"  # the new interface's built page (#61)
 DMG_VOLUME_NAME = "Local RAG"
 NOTARY_ENV = ("APPLE_API_KEY_PATH", "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID")
 
@@ -51,13 +52,19 @@ HIDDEN_IMPORTS = [
     "s3vectors_sync",
     "vectorstore",
     "interface",
+    "interface.api",
     "interface.conversations",
+    "interface.launcher_link",
+    "interface.native",
+    "interface.server",
+    "python_multipart",  # FastAPI imports it only when a route takes files
 ]
 
 # Packages that load code or data dynamically (plugins, entry points, static
 # web assets) and need everything collected, not just what imports reference.
 COLLECT_ALL = [
     "streamlit",
+    "uvicorn",
     "chromadb",
     "langchain_chroma",
     "langchain_aws",
@@ -86,6 +93,8 @@ def pyinstaller_command(system, codesign_identity=None):
         "--add-data",
         f"{ROOT / 'app.py'}{os.pathsep}.",
     ]
+    if (WEB_DIST / "index.html").is_file():
+        command += ["--add-data", f"{WEB_DIST}{os.pathsep}web/dist"]
     for module in HIDDEN_IMPORTS:
         command += ["--hidden-import", module]
     for package in COLLECT_ALL:

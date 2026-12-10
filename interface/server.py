@@ -12,9 +12,15 @@ Only this computer can use it:
 * It listens on 127.0.0.1 and answers only requests addressed to localhost,
   so a web page can't reach it through DNS rebinding.
 * When started with a token, ``/api`` needs it, in the ``X-LocalRAG-Token``
-  header or the ``localrag_token`` cookie. Opening any page with
+  header or the ``localrag_token_PORT`` cookie. Opening any page with
   ``?token=...`` sets that cookie (HttpOnly, SameSite=Strict) and reloads the
   page without it, so the address the app shows can be pasted into a browser.
+  Browsers share cookies between ports, so the name has the port in it: two
+  folders open at once don't replace each other's token.
+* It refuses requests that a page from another address sends, including other
+  ports on this computer, which SameSite lets through.
+
+The desktop app starts it through ``launcher.py`` (``LOCALRAG_UI=web``).
 
 Usage (development):
     LOCALRAG_API_TOKEN=secret python -m interface.server --port 8765
@@ -31,10 +37,11 @@ from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
+from interface import launcher_link
 from interface.api import Api, ApiError
 
 TOKEN_HEADER = "X-LocalRAG-Token"
-TOKEN_COOKIE = "localrag_token"
+TOKEN_COOKIE = "localrag_token"  # plus the port, see cookie_name
 TOKEN_QUERY = "token"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "dist")
@@ -45,6 +52,7 @@ STATUS_FOR_KIND = {
     "configuration": 400,
     "rejected_key": 400,
     "local_server": 502,
+    "unavailable": 409,
 }
 
 PLACEHOLDER_PAGE = """<!doctype html>
@@ -84,6 +92,17 @@ def _hostname(request):
     return host if host.endswith("]") else host.rsplit(":", 1)[0]
 
 
+def cookie_name(request):
+    return f"{TOKEN_COOKIE}_{request.url.port or 80}"
+
+
+def _from_another_page(request):
+    origin = request.headers.get("origin")
+    return origin is not None and origin.lower() != (
+        f"{request.url.scheme}://{request.headers.get('host', '')}".lower()
+    )
+
+
 def _same(given, token):
     return bool(given) and secrets.compare_digest(given.encode(), token.encode())
 
@@ -116,6 +135,8 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
     async def local_only(request: Request, call_next):
         if _hostname(request) not in LOCAL_HOSTS:
             return JSONResponse({"detail": "Local RAG only answers on localhost."}, 403)
+        if _from_another_page(request):
+            return JSONResponse({"detail": "Local RAG only answers its own page."}, 403)
         if not token:
             return await call_next(request)
 
@@ -125,13 +146,13 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
                 return JSONResponse({"detail": "Wrong token."}, 401)
             response = RedirectResponse(_without_token(request), 303)
             response.set_cookie(
-                TOKEN_COOKIE, token, httponly=True, samesite="strict", path="/"
+                cookie_name(request), token, httponly=True, samesite="strict", path="/"
             )
             return response
 
         path = request.url.path
         if path.startswith("/api/") and path != "/api/health":
-            sent = request.headers.get(TOKEN_HEADER) or request.cookies.get(TOKEN_COOKIE)
+            sent = request.headers.get(TOKEN_HEADER) or request.cookies.get(cookie_name(request))
             if not _same(sent, token):
                 return JSONResponse({"detail": "Missing or wrong token."}, 401)
         return await call_next(request)
@@ -217,6 +238,18 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
     def restore_document(source: str, index: bool = True):
         return api.restore_document(source, index=index)
 
+    @app.post("/api/documents/{source:path}/open")
+    def open_document(source: str):
+        return api.open_document(source)
+
+    @app.post("/api/documents/{source:path}/reveal")
+    def reveal_document(source: str):
+        return api.reveal_document(source)
+
+    @app.post("/api/folder/choose")
+    def choose_folder():
+        return api.choose_folder()
+
     @app.get("/api/search")
     def search(q: str = "", k: Optional[int] = None):
         return api.search(q, k)
@@ -241,15 +274,34 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
     return app
 
 
+def run(port):
+    """Serve until the process ends, with the token and link the launcher set."""
+    import uvicorn
+
+    # Taken out of the environment so programs this one starts don't get it.
+    token = os.environ.pop(launcher_link.TOKEN_ENV, None) or None
+    link_port = os.environ.pop(launcher_link.PORT_ENV, None)
+    choose_folder = None
+    if token and link_port:
+        def choose_folder():
+            return launcher_link.choose_folder(int(link_port), token)
+
+    uvicorn.run(
+        create_app(token, api=Api(choose_folder)),
+        host="127.0.0.1",
+        port=port,
+        access_log=False,  # it would write the ?token= address to server.log
+        log_config=None,   # uvicorn's own needs a console; a windowed app has none
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 
-    import uvicorn
-
-    token = os.environ.get("LOCALRAG_API_TOKEN") or None
-    uvicorn.run(create_app(token), host="127.0.0.1", port=args.port)
+    print(f"Local RAG server on http://127.0.0.1:{args.port}", flush=True)
+    run(args.port)
 
 
 if __name__ == "__main__":

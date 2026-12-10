@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Janith Disanayake and contributors
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,6 +31,20 @@ class PyInstallerCommandTests(unittest.TestCase):
         command = build.pyinstaller_command("Windows", IDENTITY)
         self.assertNotIn("--codesign-identity", command)
         self.assertNotIn("--osx-bundle-identifier", command)
+
+    def test_bundles_the_new_interface_server(self):
+        command = build.pyinstaller_command("Linux")
+        for module in ("interface.server", "interface.api", "uvicorn"):
+            self.assertIn(module, command)
+
+    def test_bundles_the_built_page_once_there_is_one(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            build, "WEB_DIST", Path(directory)
+        ):
+            added = f"{directory}{os.pathsep}web/dist"
+            self.assertNotIn(added, build.pyinstaller_command("Linux"))
+            (Path(directory) / "index.html").touch()
+            self.assertIn(added, build.pyinstaller_command("Linux"))
 
 
 class NotaryCredentialsTests(unittest.TestCase):

@@ -13,10 +13,14 @@ The launcher runs in two roles:
 
 Streamlit and the native window both need the main thread, which is why they
 run in separate processes.
+
+With ``LOCALRAG_UI=web`` the server process runs Local RAG's own interface
+(``interface/server.py``) instead of Streamlit; everything else is the same.
 """
 
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -26,10 +30,20 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from interface import launcher_link, native
+
 APP_NAME = "LocalRAG"
 WINDOW_TITLE = "Local RAG"
 SERVER_FLAG = "--server"
 STARTUP_TIMEOUT_SECONDS = 180  # first start of a fresh bundle can be slow
+UI_ENV = "LOCALRAG_UI"  # "web" for the new interface, until it replaces Streamlit
+STREAMLIT_HEALTH = "/_stcore/health"
+WEB_HEALTH = "/api/health"
+REPLY_SECONDS = 0.5  # lets the page hear about a new folder before the restart
+
+
+def uses_web_ui():
+    return os.environ.get(UI_ENV, "").strip().lower() == "web"
 
 
 # --- Where things live -------------------------------------------------------
@@ -218,13 +232,7 @@ def window_title(documents_dir):
 
 def open_folder(path):
     """Open a folder in Finder, Explorer or the Linux file manager."""
-    path = str(path)
-    if sys.platform == "win32":
-        os.startfile(path)  # noqa: S606 - local folder chosen by the app
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", path])
-    else:
-        subprocess.Popen(["xdg-open", path])
+    native.open_path(path)
 
 
 # --- Server process ----------------------------------------------------------
@@ -269,11 +277,17 @@ def run_server(port):
     if sys.stdin is not None and not sys.stdin.isatty():
         exit_when_parent_exits()
 
+    if uses_web_ui():
+        from interface import server
+
+        return server.run(port)
+
     from streamlit.web import bootstrap
 
     options = streamlit_options(port)
     bootstrap.load_config_options(flag_options=options)
     bootstrap.run(str(app_script_path()), False, [], options)
+    return None
 
 
 def start_server(port, log_path, env=None):
@@ -292,14 +306,14 @@ def start_server(port, log_path, env=None):
     )
 
 
-def wait_until_ready(url, process, timeout=STARTUP_TIMEOUT_SECONDS):
-    """Wait for Streamlit's health check. Returns False if the server died."""
+def wait_until_ready(url, process, timeout=STARTUP_TIMEOUT_SECONDS, health=STREAMLIT_HEALTH):
+    """Wait for the server's health check. Returns False if the server died."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             return False
         try:
-            with urllib.request.urlopen(f"{url}/_stcore/health", timeout=2) as response:
+            with urllib.request.urlopen(f"{url}{health}", timeout=2) as response:
                 if response.status == 200:
                     return True
         except OSError:
@@ -321,7 +335,11 @@ def stop_server(process):
 
 
 class Session:
-    """The Streamlit server for one documents folder; restarted to switch."""
+    """The server for one documents folder; restarted to switch folders.
+
+    The new interface keeps its port and token across a switch, so a browser
+    tab that is open on it still works after a reload.
+    """
 
     def __init__(self, app_dir):
         self.app_dir = Path(app_dir)
@@ -330,6 +348,21 @@ class Session:
         self.data_dir = None
         self.documents_dir = None
         self.log_path = None
+        self.web_ui = uses_web_ui()
+        self.token = secrets.token_urlsafe(32) if self.web_ui else None
+        self.port = None
+        self.link_port = None  # where the server asks for the folder picker
+
+    @property
+    def page_url(self):
+        """The address to open, in the window or a browser."""
+        if self.url and self.token:
+            return f"{self.url}/?token={self.token}"
+        return self.url
+
+    def wait_until_ready(self):
+        health = WEB_HEALTH if self.web_ui else STREAMLIT_HEALTH
+        return wait_until_ready(self.url, self.process, health=health)
 
     def start(self, documents_dir):
         self.stop()
@@ -340,10 +373,15 @@ class Session:
         env["LOCAL_RAG_APP_DIR"] = str(self.app_dir)
         env["LOCAL_RAG_DATA_DIR"] = str(self.data_dir)
         env["LOCAL_RAG_DOCUMENTS_DIR"] = str(self.documents_dir)
-        port = free_port()
-        self.url = f"http://127.0.0.1:{port}"
+        if self.web_ui:
+            env[launcher_link.TOKEN_ENV] = self.token
+            if self.link_port:
+                env[launcher_link.PORT_ENV] = str(self.link_port)
+        if self.port is None or not self.web_ui:
+            self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
         self.log_path = self.data_dir / "server.log"
-        self.process = start_server(port, self.log_path, env)
+        self.process = start_server(self.port, self.log_path, env)
 
     def stop(self):
         stop_server(self.process)
@@ -422,8 +460,8 @@ def run_window(session, documents_dir, remember_choice):
             window.load_html(LOADING_HTML)
             session.start(folder)
             window.set_title(window_title(session.documents_dir))
-            if wait_until_ready(session.url, session.process):
-                window.load_url(session.url)
+            if session.wait_until_ready():
+                window.load_url(session.page_url)
             else:
                 window.load_html(ERROR_HTML.format(log=session.log_path))
 
@@ -433,12 +471,25 @@ def run_window(session, documents_dir, remember_choice):
             if session.process is None:
                 window.load_html(NO_FOLDER_HTML)
             return
+        use_folder(folder)
+
+    def use_folder(folder):
         if remember_choice:
             save_documents_dir(folder)
         if folder != session.documents_dir:
             open_documents(folder)
 
+    def choose_folder_for_page(reply):
+        window.show()  # the page may be in a browser, in front of the window
+        folder = ask_for_folder(window, session.documents_dir)
+        reply(folder)
+        if folder:
+            time.sleep(REPLY_SECONDS)
+            use_folder(folder)
+
     def on_start():
+        if session.web_ui:
+            session.link_port = launcher_link.listen(session.token, choose_folder_for_page)
         if documents_dir is None:
             choose_folder()
         else:
@@ -457,7 +508,7 @@ def run_window(session, documents_dir, remember_choice):
 
     def open_in_browser():
         if session.url:
-            webbrowser.open(session.url)
+            webbrowser.open(session.page_url)
 
     menu = [
         Menu(
@@ -485,12 +536,12 @@ def run_window(session, documents_dir, remember_choice):
 
 
 def run_in_browser(session):
-    if not wait_until_ready(session.url, session.process):
+    if not session.wait_until_ready():
         print(f"Local RAG could not start. See {session.log_path}", file=sys.stderr)
         return
-    print(f"Local RAG is running at {session.url} for {session.documents_dir}"
+    print(f"Local RAG is running at {session.page_url} for {session.documents_dir}"
           " - press Ctrl+C to stop.")
-    webbrowser.open(session.url)
+    webbrowser.open(session.page_url)
     try:
         session.process.wait()
     except KeyboardInterrupt:
