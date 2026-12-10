@@ -171,7 +171,10 @@ def _without_failed_turn(messages):
 def _source(source):
     """A file's path relative to the folder, as the index stores it."""
     source = os.path.normpath((source or "").strip())
-    if not source or source == "." or os.path.isabs(source) or source.split(os.sep)[0] == "..":
+    # On Windows, isabs() is False for "\\notes.md" and "C:notes.md", and both
+    # would lead outside the folder.
+    rooted = os.path.splitdrive(source)[0] or source.startswith(os.sep)
+    if not source or source == "." or rooted or source.split(os.sep)[0] == "..":
         raise InvalidInput("Give a file inside the folder.")
     return source
 
