@@ -33,6 +33,7 @@ python -m unittest discover -s tests -v
 ```
 
 Run the app with `python launcher.py` (or `python launcher.py --browser`).
+The new interface is in `web/`; see [web/README.md](web/README.md).
 Set `LOCAL_RAG_DOCUMENTS_DIR` to point it at a test folder and
 `LOCAL_RAG_CONFIG_DIR` to keep test keys out of your real user settings.
 

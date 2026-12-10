@@ -1,0 +1,97 @@
+@import "tailwindcss";
+@import "@fontsource-variable/schibsted-grotesk";
+@import "@fontsource-variable/jetbrains-mono";
+
+/* Design tokens: stone ground, black ink, brick accent, white panels; night is
+   warm black. theme.ts puts data-theme="light" or "dark" on <html>.
+   The names are shadcn/ui's, so its components pick them up. */
+:root {
+  color-scheme: light;
+  --background: #fff; /* panels and the main pane */
+  --foreground: #141210; /* ink */
+  --card: #fff;
+  --card-foreground: #141210;
+  --popover: #fff;
+  --popover-foreground: #141210;
+  --muted: #f5f2ee; /* sidebar, questions */
+  --muted-foreground: #5f5a53;
+  --secondary: #f5f2ee;
+  --secondary-foreground: #141210;
+  --accent: #e7e4df; /* stone: hover */
+  --accent-foreground: #141210;
+  --primary: #c8371e; /* brick */
+  --primary-foreground: #fff;
+  --tint: #fbe9e4; /* brick, very light: the open conversation, citations */
+  --destructive: #a32613;
+  --border: #cfcac2;
+  --input: #cfcac2;
+  --ring: #c8371e;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #211e1b;
+  --foreground: #eeeae4;
+  --card: #211e1b;
+  --card-foreground: #eeeae4;
+  --popover: #2a2622;
+  --popover-foreground: #eeeae4;
+  --muted: #171513;
+  --muted-foreground: #a8a097;
+  --secondary: #2a2622;
+  --secondary-foreground: #eeeae4;
+  --accent: #2f2a26;
+  --accent-foreground: #eeeae4;
+  --primary: #ef6a4f;
+  --primary-foreground: #171513; /* white on this brick is too faint to read */
+  --tint: #3a221c;
+  --destructive: #ff8a73;
+  --border: #3a352f;
+  --input: #3a352f;
+  --ring: #ef6a4f;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-tint: var(--tint);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
