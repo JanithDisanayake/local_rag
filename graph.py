@@ -12,7 +12,7 @@ conversation, and every answer is generated with that full history in view.
 
 from typing import Annotated, Sequence, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import MemorySaver
@@ -68,25 +68,40 @@ CITE_PASSAGES = (
 )
 
 
+# Small local models forget the instruction above by the end of the context.
+CITE_REMINDER = (
+    "\n\nEnd every sentence that uses a passage with its number, for example: "
+    "The office opens at nine [2]. If the passages don't have the answer, say so "
+    "and cite nothing."
+)
+
+
+def _prompt(state):
+    """The system prompt and the ``(role, text)`` turns to send to the model."""
+    cite = state.get("cite") and state.get("passages")
+    system = (
+        "Answer the user's question using the context below when it's relevant. "
+        "If the context doesn't contain the answer, say you don't know rather "
+        "than guessing. "
+        + (CITE_PASSAGES if cite else NAME_SOURCES)
+        + "You also have the ongoing conversation history - "
+        "use it to understand follow-up questions.\n\n"
+        f"Context:\n{state['context']}"
+        + (CITE_REMINDER if cite else "")
+    )
+    turns = [
+        ("assistant" if message.type == "ai" else "user", _extract_text(message.content))
+        for message in state["messages"]
+    ]
+    return system, turns
+
+
 def generate(state: RAGState):
     """Answer the question, grounded in the retrieved context and the
     conversation so far. The context is injected fresh each turn as a
     system message - it is NOT persisted into the conversation history,
     only the new answer is."""
-    system = SystemMessage(content=(
-        "Answer the user's question using the context below when it's relevant. "
-        "If the context doesn't contain the answer, say you don't know rather "
-        "than guessing. "
-        + (CITE_PASSAGES if state.get("cite") and state.get("passages") else NAME_SOURCES)
-        + "You also have the ongoing conversation history - "
-        "use it to understand follow-up questions.\n\n"
-        f"Context:\n{state['context']}"
-    ))
-    turns = [
-        ("assistant" if message.type == "ai" else "user", _extract_text(message.content))
-        for message in state["messages"]
-    ]
-    answer = providers.ask_model(providers.load_settings(), system.content, turns)
+    answer = providers.ask_model(providers.load_settings(), *_prompt(state))
     return {"messages": [AIMessage(content=answer)]}
 
 
@@ -99,7 +114,6 @@ _builder.add_edge("generate", END)
 
 _memory = MemorySaver()
 graph = _builder.compile(checkpointer=_memory)
-_graph_without_memory = _builder.compile()
 
 
 def _extract_text(content):
@@ -126,16 +140,19 @@ def _messages(question, history):
 
 
 def answer_with_citations(question: str, history=None):
-    """Answer with [1], [2] marks. Returns ``(answer, passages)``, numbered from 1.
+    """Answer with [1], [2] marks, in pieces. Returns ``(passages, pieces)``.
+
+    ``passages`` are numbered from 1. ``pieces`` is ``providers.stream_model``'s
+    generator: the model is asked when it is first read, and closing it ends
+    the request.
 
     ``history`` is the whole conversation so far. Nothing is remembered between
     calls, so a question can be edited or asked again without its old version
     staying in the model's view.
     """
-    result = _graph_without_memory.invoke(
-        {"messages": _messages(question, history), "cite": True}
-    )
-    return _extract_text(result["messages"][-1].content), result.get("passages", [])
+    state = {"messages": _messages(question, history), "cite": True}
+    state.update(retrieve(state))
+    return state["passages"], providers.stream_model(providers.load_settings(), *_prompt(state))
 
 
 def ask(thread_id: str, question: str, history=None):

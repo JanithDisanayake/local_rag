@@ -5,11 +5,13 @@
  * conversation or screen is open.
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { api, ApiError, type Message } from "@/api";
+import { api, ApiError, type Message, type Passage } from "@/api";
 
 export interface Pending {
   question: string;
   replace: boolean;
+  /** What the search found; null while searching. */
+  passages: Passage[] | null;
   /** The answer so far. */
   text: string;
   /** The question never got to the server, or its reply never came back. */
@@ -97,30 +99,38 @@ export async function ask(id: string, question: string, replace = false) {
   if (before && !before.error) return;
   const request = new AbortController();
   // After a failed replace the server still has the turn that is hidden here.
-  const pending: Pending = { question, replace: replace || Boolean(before?.replace), text: "", error: null, request };
+  const pending: Pending = {
+    question,
+    replace: replace || Boolean(before?.replace),
+    passages: null,
+    text: "",
+    error: null,
+    request,
+  };
   update(id, { messages: replace && !before ? withoutLastTurn(messages ?? []) : messages, pending });
 
   const current = () => {
     const { pending } = getThread(id);
     return pending?.request === request ? pending : null;
   };
+  const change = (to: (now: Pending) => Partial<Pending>) => {
+    const now = current();
+    if (now) update(id, { pending: { ...now, ...to(now) } });
+  };
   try {
     const reply = await api.ask(id, question, {
       replace: pending.replace,
       signal: request.signal,
-      onToken: (text) => {
-        const now = current();
-        if (now) update(id, { pending: { ...now, text: now.text + text } });
-      },
+      onPassages: (passages) => change(() => ({ passages })),
+      onToken: (text) => change((now) => ({ text: now.text + text })),
     });
     if (current()) save(id, question, reply);
   } catch (error) {
-    const now = current();
-    if (now && !request.signal.aborted) update(id, { pending: { ...now, error: toError(error) } });
+    if (!request.signal.aborted) change(() => ({ error: toError(error) }));
   }
 }
 
-/** Stop waiting for the answer. The server saves the question without one. */
+/** End the answer. The server saves what there is of it. */
 export async function stop(id: string) {
   const { pending } = getThread(id);
   if (!pending || pending.error) return;

@@ -28,14 +28,20 @@ Usage (development):
 """
 
 import argparse
+import asyncio
+import json
 import mimetypes
 import os
 import secrets
+import threading
+import uuid
 from typing import Optional
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse,
+)
 from pydantic import BaseModel
 
 from interface import launcher_link
@@ -46,6 +52,9 @@ TOKEN_COOKIE = "localrag_token"  # plus the port, see cookie_name
 TOKEN_QUERY = "token"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "dist")
+
+EVENT_STREAM = "text/event-stream"
+DISCONNECT_CHECK_SECONDS = 1  # while waiting for the model, is the page still there?
 
 STATUS_FOR_KIND = {
     "invalid": 422,
@@ -131,6 +140,51 @@ def _web_file(web_dir, path):
         return candidate
     index = os.path.join(root, "index.html")
     return index if os.path.isfile(index) else None
+
+
+async def _answer_events(api, thread_id, body, request):
+    """Server-sent events for one question: ``sources`` (the passages, after the
+    search), ``token`` for each piece of the answer, then ``done`` with the
+    saved answer or ``error``. If the page goes away, the answer is stopped.
+    """
+    loop = asyncio.get_running_loop()
+    events = asyncio.Queue()
+    turn_id = uuid.uuid4().hex
+
+    def send(event, data):
+        try:
+            loop.call_soon_threadsafe(events.put_nowait, (event, data))
+        except RuntimeError:  # the server is shutting down
+            pass
+
+    def work():
+        try:
+            send("done", api.ask(
+                thread_id, body.question, body.replace, turn_id,
+                on_passages=lambda passages: send("sources", passages),
+                on_token=lambda text: send("token", text),
+            ))
+        except ApiError as error:
+            send("error", error.to_dict())
+        except Exception as error:
+            send("error", {"kind": "error", "message": str(error)})
+
+    threading.Thread(target=work, name="answer", daemon=True).start()
+    event = None
+    try:
+        while event not in ("done", "error"):
+            try:
+                event, data = await asyncio.wait_for(events.get(), DISCONNECT_CHECK_SECONDS)
+            except asyncio.TimeoutError:
+                if await request.is_disconnected():
+                    return
+                continue
+            yield f"event: {event}\ndata: {json.dumps(data)}\n\n"
+    finally:
+        if event not in ("done", "error"):
+            # In a thread: it waits for a lock, and nothing can be awaited here
+            # when the page going away is what ended this.
+            threading.Thread(target=api.stop, args=(thread_id, turn_id), daemon=True).start()
 
 
 # --- The app -----------------------------------------------------------------
@@ -221,8 +275,14 @@ def create_app(token=None, web_dir=WEB_DIR, api=None):
         return api.delete_conversation(thread_id)
 
     @app.post("/api/conversations/{thread_id}/ask")
-    def ask(thread_id: str, body: AskIn):
-        return api.ask(thread_id, body.question, body.replace)
+    def ask(thread_id: str, body: AskIn, request: Request):
+        if EVENT_STREAM not in request.headers.get("accept", ""):
+            return api.ask(thread_id, body.question, body.replace)
+        return StreamingResponse(
+            _answer_events(api, thread_id, body, request),
+            media_type=EVENT_STREAM,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/api/conversations/{thread_id}/stop")
     def stop(thread_id: str):

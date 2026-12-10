@@ -83,27 +83,18 @@ export async function* readEvents(body: ReadableStream<Uint8Array>) {
 }
 
 /**
- * Ask a question; resolves to the saved answer.
- *
- * Reads a stream of `sources`, `token`, `done` and `error` events (#59). Until
- * the server streams, it sends the whole answer as JSON, which works too.
+ * Ask a question; resolves to the saved answer. The server sends `sources`,
+ * `token`, `done` and `error` events. Aborting stops the answer there too.
  */
 async function ask(id: string, question: string, options: AskOptions = {}): Promise<Message> {
-  const { replace = false, signal, onSources, onToken } = options;
-  const response = await send(
-    "POST",
-    `/conversations/${encodeURIComponent(id)}/ask`,
-    { question, replace },
-    { signal, headers: { Accept: "text/event-stream, application/json" } },
-  );
-  if (!response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
-    const answer: Message = await response.json();
-    onSources?.(answer.sources ?? []);
-    onToken?.(answer.content);
-    return answer;
-  }
+  const { replace = false, signal, onPassages, onToken } = options;
+  const response = await send("POST", `${conversation(id)}/ask`, { question, replace }, {
+    signal,
+    headers: { Accept: "text/event-stream" },
+  });
+  if (!response.body) throw new ApiError("unreachable", "The server sent no answer.");
   for await (const { event, data } of readEvents(response.body)) {
-    if (event === "sources") onSources?.(data);
+    if (event === "sources") onPassages?.(data);
     else if (event === "token") onToken?.(data);
     else if (event === "done") return data;
     else if (event === "error") throw new ApiError(data.kind ?? "error", data.message);
@@ -133,7 +124,7 @@ const serverApi = {
     request<Conversation>("PATCH", conversation(id), { name }),
   deleteConversation: (id: string) => request<{ deleted: string }>("DELETE", conversation(id)),
   ask,
-  /** Resolves to what was saved instead of an answer, or null if none was awaited. */
+  /** Resolves to what was saved of the answer, or null if none was being written. */
   stopAnswer: (id: string) => request<Message | null>("POST", `${conversation(id)}/stop`),
 
   refreshIndex: () => request<IndexStatus>("POST", "/index/refresh"),

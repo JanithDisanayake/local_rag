@@ -3,12 +3,11 @@ import { cn } from "cn";
 import { api, ApiError, type Status } from "@/api";
 import { Composer } from "@/components/composer";
 import { Link } from "@/components/link";
-import { Markdown } from "@/components/markdown";
 import { MessageScreen } from "@/components/message-screen";
 import { Failure, Question, Reply } from "@/components/turn";
 import { Button } from "@/components/ui/button";
 import { navigate } from "@/lib/router";
-import { ask, loadThread, stop, toTurns, useThread } from "@/lib/threads";
+import { ask, loadThread, stop, toTurns, useThread, type Pending } from "@/lib/threads";
 
 const EXAMPLES = ["What are these files about?", "What are the most important dates and deadlines?", "Which decisions are written down here?"];
 
@@ -74,19 +73,9 @@ export function ChatScreen({ conversation, status, onSettingsChange }: ChatScree
           );
         })}
         {pending && (
-          <Turn key="pending" ref={lastTurn} fill={count > 1}>
+          <Turn key={turns.length} ref={lastTurn} fill={count > 1}>
             <Question text={pending.question} />
-            {pending.error ? (
-              <Failure
-                message={pending.error.message}
-                kind={pending.error.kind}
-                onRetry={() => conversation && void ask(conversation, pending.question)}
-              />
-            ) : pending.text ? (
-              <Markdown>{pending.text}</Markdown>
-            ) : (
-              <p className="text-muted-foreground animate-pulse motion-reduce:animate-none">Reading your files…</p>
-            )}
+            <PendingReply pending={pending} onRetry={() => conversation && void ask(conversation, pending.question)} />
           </Turn>
         )}
       </div>
@@ -116,6 +105,16 @@ export function ChatScreen({ conversation, status, onSettingsChange }: ChatScree
         />
       )}
     </div>
+  );
+}
+
+function PendingReply({ pending: { text, passages, error }, onRetry }: { pending: Pending; onRetry: () => void }) {
+  if (error) return <Failure message={error.message} kind={error.kind} onRetry={onRetry} />;
+  if (text) return <Reply writing reply={{ role: "assistant", content: text, passages: passages ?? [] }} />;
+  return (
+    <p className="text-muted-foreground animate-pulse motion-reduce:animate-none">
+      {passages ? "Writing the answer…" : "Reading your files…"}
+    </p>
   );
 }
 

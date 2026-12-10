@@ -7,8 +7,15 @@ interface Highlight {
   number: number;
 }
 
+interface SourcesProps {
+  reply: Message;
+  highlight: Highlight | null;
+  /** The answer is still arriving, so more may be cited. */
+  writing: boolean;
+}
+
 /** The passages behind an answer: the cited ones, the rest on request. */
-export function Sources({ reply, highlight }: { reply: Message; highlight: Highlight | null }) {
+export function Sources({ reply, highlight, writing }: SourcesProps) {
   const [all, setAll] = useState(false);
   const passages = reply.passages ?? [];
   if (!passages.length) {
@@ -23,10 +30,13 @@ export function Sources({ reply, highlight }: { reply: Message; highlight: Highl
     );
   }
   const cited = citedNumbers(reply.content, passages.length);
-  const shown = all ? passages.map((_, index) => index + 1) : cited;
+  // Small models often cite nothing. Then show everything the answer could be based on.
+  const uncited = !cited.length && !writing;
+  const shown = all || uncited ? passages.map((_, index) => index + 1) : cited;
   const rest = passages.length - cited.length;
   return (
     <>
+      {uncited && <p className="text-muted-foreground mt-3 text-sm">This answer doesn’t say where it comes from. The model read:</p>}
       {shown.length > 0 && (
         <ul aria-label="Sources" className="mt-3 grid gap-2 sm:grid-cols-2">
           {shown.map((number) => {
@@ -44,14 +54,14 @@ export function Sources({ reply, highlight }: { reply: Message; highlight: Highl
           })}
         </ul>
       )}
-      {rest > 0 && (
+      {rest > 0 && !writing && !uncited && (
         <button
           type="button"
           aria-expanded={all}
           onClick={() => setAll(!all)}
           className="text-muted-foreground hover:text-foreground mt-2 text-[13px] underline underline-offset-2"
         >
-          {all ? "Show only cited passages" : `Show ${rest} ${cited.length ? "more " : ""}${rest === 1 ? "passage" : "passages"} it read`}
+          {all ? "Show only cited passages" : `Show ${rest} more ${rest === 1 ? "passage" : "passages"} it read`}
         </button>
       )}
     </>
