@@ -13,6 +13,9 @@ python-pptx==1.0.2
 striprtf==0.0.35
 python-dotenv==1.2.2
 streamlit==1.60.0
+fastapi==0.165.2
+uvicorn==0.55.0
+python-multipart==0.0.34
 platformdirs==4.14.9
 pywebview==6.2.1 ; sys_platform != "linux"
 pywebview[pyside6]==6.2.1 ; sys_platform == "linux"

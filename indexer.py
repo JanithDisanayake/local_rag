@@ -230,10 +230,28 @@ def get_index_status(vectorstore):
     }
 
 
+def load_excluded():
+    """Files removed from the index in the app; kept in the folder, never indexed."""
+    try:
+        with open(config.EXCLUDED_SOURCES_PATH, "r", encoding="utf-8") as file:
+            return set(json.load(file))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return set()
+
+
+def save_excluded(sources):
+    os.makedirs(os.path.dirname(config.EXCLUDED_SOURCES_PATH), exist_ok=True)
+    temporary_path = f"{config.EXCLUDED_SOURCES_PATH}.tmp"
+    with open(temporary_path, "w", encoding="utf-8") as file:
+        json.dump(sorted(sources), file, indent=2)
+    os.replace(temporary_path, config.EXCLUDED_SOURCES_PATH)
+
+
 def build_index(vectorstore):
     """Incrementally reconcile project files with the vector store."""
     project_files = {}
     skipped = _skipped_dirs()
+    excluded = load_excluded()
     for root, dirs, filenames in os.walk(config.PROJECT_DIR):
         dirs[:] = [
             d for d in dirs
@@ -248,6 +266,8 @@ def build_index(vectorstore):
                 continue
 
             path = os.path.join(root, filename)
+            if os.path.relpath(path, config.PROJECT_DIR) in excluded:
+                continue  # removed in the app; its chunks are dropped below
             try:
                 text = read_file(path)
             except Exception as error:  # a damaged or locked file shouldn't stop the index

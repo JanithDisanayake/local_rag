@@ -50,6 +50,8 @@ HIDDEN_IMPORTS = [
     "ingest",
     "s3vectors_sync",
     "vectorstore",
+    "interface",
+    "interface.conversations",
 ]
 
 # Packages that load code or data dynamically (plugins, entry points, static

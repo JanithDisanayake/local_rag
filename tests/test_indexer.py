@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import config
-from indexer import build_index, chunk, read_file, save_upload
+from indexer import build_index, chunk, load_excluded, read_file, save_excluded, save_upload
 
 
 class IndexerTests(unittest.TestCase):
@@ -76,6 +76,37 @@ class IndexerTests(unittest.TestCase):
                 build_index(Store())
 
             self.assertEqual(set(added), {"notes.md"})
+
+    def test_build_index_skips_removed_files_and_drops_their_chunks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("keep.md", "removed.md"):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
+                    file.write(name)
+            stored = {"removed.md::0": {"source": "removed.md"}}
+            deleted, added = [], []
+
+            class Store:
+                def get(self, include=None):
+                    return {"ids": list(stored), "metadatas": list(stored.values())}
+
+                def delete(self, ids):
+                    deleted.extend(ids)
+
+                def add_documents(self, documents, ids):
+                    added.extend(document.metadata["source"] for document in documents)
+
+            with patch.object(config, "PROJECT_DIR", folder), patch.object(
+                config, "INDEX_STATUS_PATH", os.path.join(folder, ".localrag", "status.json")
+            ), patch.object(
+                config, "EXCLUDED_SOURCES_PATH", os.path.join(folder, ".localrag", "excluded.json")
+            ):
+                save_excluded({"removed.md"})
+                self.assertEqual(load_excluded(), {"removed.md"})
+                build_index(Store())
+
+            self.assertEqual(added, ["keep.md"])
+            self.assertEqual(deleted, ["removed.md::0"])
+            self.assertTrue(os.path.exists(os.path.join(folder, "removed.md")))
 
     def test_save_upload_never_overwrites(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(config, "PROJECT_DIR", folder):
