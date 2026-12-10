@@ -232,6 +232,11 @@ class PageTests(unittest.TestCase):
     def test_serves_built_files(self):
         self.assertEqual(self.client.get("/assets/app.js").text, "console.log(1)")
 
+    def test_scripts_are_sent_as_scripts(self):
+        response = self.client.get("/assets/app.js")
+
+        self.assertTrue(response.headers["content-type"].startswith("text/javascript"))
+
     def test_other_paths_get_the_page_so_its_own_routes_work(self):
         self.assertEqual(self.client.get("/chat/t1").text, "<p>app</p>")
 

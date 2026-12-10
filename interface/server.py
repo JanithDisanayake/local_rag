@@ -28,6 +28,7 @@ Usage (development):
 """
 
 import argparse
+import mimetypes
 import os
 import secrets
 from typing import Optional
@@ -54,6 +55,14 @@ STATUS_FOR_KIND = {
     "local_server": 502,
     "unavailable": 409,
 }
+
+# Python asks the Windows registry, where other programs may have changed these;
+# a browser won't run a script that arrives as text/plain.
+for _type, _extension in (
+    ("text/javascript", ".js"), ("text/css", ".css"),
+    ("image/svg+xml", ".svg"), ("font/woff2", ".woff2"),
+):
+    mimetypes.add_type(_type, _extension)
 
 PLACEHOLDER_PAGE = """<!doctype html>
 <meta charset="utf-8">

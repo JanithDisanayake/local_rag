@@ -15,7 +15,7 @@ interface/
   native.py         Open a file, or show it in Finder / Explorer.
   conversations.py  Saved conversations (JSON files), shared with app.py
                     until the Streamlit app is removed.
-web/                The page itself (#59), built into web/dist. Not yet added.
+web/                The page itself (React), built into web/dist. See web/README.md.
 tests/
   test_interface_api.py     what each Api method does
   test_interface_server.py  access rules, and that each route reaches Api
