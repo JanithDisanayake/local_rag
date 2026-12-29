@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
   models from a picker under the chat box, as in other chat apps.
 
 ### Added
+- A question that names a file, such as "What does M01-Welcome.pptx
+  contain?", answers from that file: its best-matching chunks come first.
 - Index more file types: spreadsheets (`.xlsx`, `.ods`, `.csv`, `.tsv`), slides
   (`.pptx`, `.odp`), `.rtf` and `.odt` documents, tables in `.docx`, and
   plain-text data and code files (`.json`, `.yaml`, `.py`, `.sql`, ...). A
