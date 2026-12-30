@@ -4,11 +4,16 @@
 
 What each Api method does is tested in test_interface_api.py.
 """
+import http.client
+import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+import uvicorn
 from fastapi.testclient import TestClient
 
 import config
@@ -307,6 +312,103 @@ class EndToEndTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["kind"], "invalid")
+
+
+class StreamTests(unittest.TestCase):
+    """Answers as server-sent events, over a real connection."""
+
+    def setUp(self):
+        self.api = MagicMock()
+        self.stopped = threading.Event()
+        self.api.stop.side_effect = lambda *args: self.stopped.set()
+        app = server.create_app(TOKEN, web_dir=None, api=self.api)
+        self.server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None, access_log=False)
+        )
+        thread = threading.Thread(target=self.server.run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(setattr, self.server, "should_exit", True)
+        self.addCleanup(self.stopped.set)
+        deadline = time.monotonic() + 10
+        while not self.server.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.port = self.server.servers[0].sockets[0].getsockname()[1]
+
+    def ask(self, accept=server.EVENT_STREAM):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request(
+            "POST", "/api/conversations/t1/ask", json.dumps({"question": "Why?"}),
+            {"Accept": accept, "Content-Type": "application/json", server.TOKEN_HEADER: TOKEN},
+        )
+        return connection, connection.getresponse()
+
+    @staticmethod
+    def event(response):
+        name = response.readline().decode().removeprefix("event: ").strip()
+        data = json.loads(response.readline().decode().removeprefix("data: "))
+        response.readline()
+        return name, data
+
+    def test_events_arrive_while_the_answer_is_being_written(self):
+        go_on = threading.Event()
+        self.addCleanup(go_on.set)
+
+        def ask(thread_id, question, replace, turn_id, on_passages, on_token):
+            on_passages([{"source": "a.md"}])
+            on_token("Because\n\n\u00e9")
+            go_on.wait(10)
+            return {"content": "saved"}
+
+        self.api.ask.side_effect = ask
+        _, response = self.ask()
+
+        self.assertTrue(response.headers["content-type"].startswith(server.EVENT_STREAM))
+        self.assertEqual(self.event(response), ("sources", [{"source": "a.md"}]))
+        self.assertEqual(self.event(response), ("token", "Because\n\n\u00e9"))
+        go_on.set()
+        self.assertEqual(self.event(response), ("done", {"content": "saved"}))
+        self.assertEqual(response.read(), b"")
+        self.api.stop.assert_not_called()
+
+    def test_errors_are_events_too(self):
+        self.api.ask.side_effect = Unavailable("Still answering.")
+
+        name, data = self.event(self.ask()[1])
+
+        self.assertEqual((name, data["kind"], data["message"]), ("error", "unavailable", "Still answering."))
+
+    def test_whole_answer_for_a_client_that_does_not_ask_for_events(self):
+        self.api.ask.return_value = {"content": "saved"}
+
+        self.assertEqual(json.loads(self.ask("application/json")[1].read()), {"content": "saved"})
+
+    def _leave(self, keep_writing):
+        turns = []
+
+        def ask(thread_id, question, replace, turn_id, on_passages, on_token):
+            turns.append(turn_id)
+            on_token("One")
+            while not self.stopped.wait(0.02):
+                if keep_writing:
+                    on_token("more")
+            return {"content": "One"}
+
+        self.api.ask.side_effect = ask
+        connection, response = self.ask()
+        self.assertEqual(self.event(response), ("token", "One"))
+        response.close()
+        connection.close()
+
+        self.assertTrue(self.stopped.wait(5), "the answer went on after the page had gone")
+        self.api.stop.assert_called_once_with("t1", turns[0])
+
+    def test_leaving_stops_an_answer_being_written(self):
+        self._leave(keep_writing=True)
+
+    def test_leaving_stops_an_answer_while_the_model_is_silent(self):
+        self._leave(keep_writing=False)
 
 
 if __name__ == "__main__":

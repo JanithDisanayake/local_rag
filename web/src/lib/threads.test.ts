@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { api, ApiError, type AskOptions, type Message } from "@/api";
+import { api, ApiError, type AskOptions, type Message, type Passage } from "@/api";
 import { ask, forgetThread, getThread, loadThread, onSaved, stop, toTurns } from "./threads";
 
 const user = (content: string): Message => ({ role: "user", content });
@@ -18,7 +18,7 @@ function slowAsk() {
       fail = reject;
     });
   });
-  return { spy, finish: (a: Message) => finish(a), fail: (e: unknown) => fail(e), token: (t: string) => options.onToken?.(t) };
+  return { spy, finish: (a: Message) => finish(a), fail: (e: unknown) => fail(e), token: (t: string) => options.onToken?.(t), passages: (p: Passage[]) => options.onPassages?.(p) };
 }
 
 beforeEach(async () => {
@@ -35,9 +35,12 @@ it("shows the answer as it arrives, then the saved one", async () => {
   const saved = vi.fn();
   const unsubscribe = onSaved(saved);
   const asking = ask("t", "q2");
+  const passages = [{ source: "a.md", chunk_index: 0, text: "a" }];
+  expect(getThread("t").pending?.passages).toBeNull();
+  server.passages(passages);
   server.token("a");
   server.token("2");
-  expect(getThread("t").pending).toMatchObject({ question: "q2", text: "a2" });
+  expect(getThread("t").pending).toMatchObject({ question: "q2", text: "a2", passages });
   expect(contents()).toEqual(["q1", "a1"]);
 
   server.finish(reply("a2!"));

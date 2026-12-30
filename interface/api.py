@@ -181,6 +181,15 @@ def _last_question(messages):
     return next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
 
 
+def _answer_message(turn):
+    return {
+        "role": "assistant",
+        "content": turn["text"].strip(),
+        "sources": sorted({p["source"] for p in turn["passages"]}),
+        "passages": turn["passages"],
+    }
+
+
 def _source(source):
     """A file's path relative to the folder, as the index stores it."""
     source = os.path.normpath((source or "").strip())
@@ -326,15 +335,21 @@ class Api:
                 raise NotFound("No such conversation.")
         return {"deleted": thread_id}
 
-    def ask(self, thread_id, question="", replace=False):
+    def ask(self, thread_id, question="", replace=False, turn_id=None,
+            on_passages=None, on_token=None):
         """Answer a question in a conversation and save both turns.
 
         With ``replace``, the last question and its answer make way for this
         one: an edited question, or with no ``question`` the same one again.
 
+        ``on_passages(passages)`` is called when the search is done and
+        ``on_token(text)`` for each piece of the answer. ``turn_id`` is a name
+        for this question that ``stop`` can use.
+
         Returns the saved answer. Its ``[1]``, ``[2]`` marks are numbers in
-        ``passages``. A failed one has ``error`` (an ApiError kind) and
-        ``retry_question``, which the Streamlit app reads.
+        ``passages``. One that was cut short has ``stopped``. One that failed
+        has ``error`` (an ApiError kind) and ``retry_question``, which the
+        Streamlit app reads.
         """
         messages = self._messages_or_error(thread_id)
         question = (question or "").strip()
@@ -344,39 +359,67 @@ class Api:
         if not question:
             raise InvalidInput("Ask a question.")
 
-        turn = {"question": question, "replace": replace, "stopped": None}
+        turn = {
+            "id": turn_id, "question": question, "replace": replace,
+            "passages": [], "text": "", "stopped": None,
+        }
         with self._store_lock:
             if thread_id in self._running:
                 raise Unavailable("This conversation is still waiting for an answer.")
             self._running[thread_id] = turn
         try:
-            reply = self._reply(question, _answered(messages))
+            reply = self._reply(turn, _answered(messages), on_passages, on_token)
             with self._store_lock:
-                # Stopped meanwhile: that is saved already, so drop this answer.
                 return turn["stopped"] or self._save_turn(thread_id, turn, reply)
         finally:
             with self._store_lock:
                 if self._running.get(thread_id) is turn:
                     del self._running[thread_id]
 
-    def stop(self, thread_id):
-        """Stop waiting for an answer. Returns what is saved in its place, or None.
+    def stop(self, thread_id, turn_id=None):
+        """End the answer being written and save what there is of it.
 
-        The model call itself runs on, unseen, until answers are streamed (#59).
+        With ``turn_id``, only if that is still the question being answered.
+        Returns what was saved, or None if there was nothing to stop. The
+        request to the provider ends with the next thing the provider sends.
         """
         with self._store_lock:
-            turn = self._running.pop(thread_id, None)
-            if turn is None:
+            turn = self._running.get(thread_id)
+            if turn is None or turn_id not in (None, turn["id"]):
                 return None
-            turn["stopped"] = {
-                "role": "assistant", "content": "Stopped.", "sources": [],
-                "error": "stopped", "retry_question": turn["question"],
-            }
+            del self._running[thread_id]
+            if turn["text"].strip():
+                turn["stopped"] = {**_answer_message(turn), "stopped": True}
+            else:
+                turn["stopped"] = {
+                    "role": "assistant", "content": "Stopped.", "sources": [],
+                    "error": "stopped", "retry_question": turn["question"],
+                }
             return self._save_turn(thread_id, turn, turn["stopped"])
 
-    def _reply(self, question, history):
+    def _reply(self, turn, history, on_passages, on_token):
+        """The answer to save, or None if it was stopped (``stop`` saved it)."""
         try:
-            answer, passages = _answer(question, history)
+            passages, pieces = _answer(turn["question"], history)
+            with contextlib.closing(pieces):  # ends the request when stopped
+                with self._store_lock:
+                    if turn["stopped"]:
+                        return None
+                    turn["passages"] = [
+                        {**p, "text": p["text"][:SNIPPET_LENGTH]} for p in passages
+                    ]
+                if on_passages:
+                    on_passages(turn["passages"])
+                for piece in pieces:
+                    with self._store_lock:
+                        if turn["stopped"]:
+                            return None
+                        turn["text"] += piece
+                    if piece and on_token:
+                        on_token(piece)
+            return _answer_message(turn)
+        except providers.ModelDeclined as declined:
+            return {"role": "assistant", "content": str(declined), "sources": []}
         except Exception as error:
             text = f"I couldn't answer that: {error}"
             if providers.is_rejected_key(error):
@@ -385,14 +428,8 @@ class Api:
             return {
                 "role": "assistant", "content": text, "sources": [],
                 "error": mapped.kind if mapped else "error",
-                "retry_question": question,
+                "retry_question": turn["question"],
             }
-        return {
-            "role": "assistant",
-            "content": answer,
-            "sources": sorted({p["source"] for p in passages}),
-            "passages": [{**p, "text": p["text"][:SNIPPET_LENGTH]} for p in passages],
-        }
 
     def _save_turn(self, thread_id, turn, reply):
         """Add a question and its reply. Call with the store lock held."""

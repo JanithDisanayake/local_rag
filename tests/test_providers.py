@@ -224,12 +224,26 @@ class ChatTests(unittest.TestCase):
                 providers.ask_model(settings, "system", [("user", "hi")])
 
     def _claude_client(self, stop_reason="end_turn"):
-        response = SimpleNamespace(
-            stop_reason=stop_reason,
-            content=[SimpleNamespace(type="text", text="Answer")],
-        )
+        def start(kind):
+            return SimpleNamespace(
+                type="content_block_start", content_block=SimpleNamespace(type=kind)
+            )
+
+        def delta(kind, **fields):
+            return SimpleNamespace(
+                type="content_block_delta", delta=SimpleNamespace(type=kind, **fields)
+            )
+
         stream = MagicMock()
-        stream.__enter__.return_value.get_final_message.return_value = response
+        events = stream.__enter__.return_value
+        events.__iter__.return_value = iter([
+            start("thinking"), delta("thinking_delta", thinking="Hm"),
+            start("text"), delta("text_delta", text="Ans"), delta("text_delta", text="wer"),
+            # The SDK also sends its own summary of each delta; it must not count twice.
+            SimpleNamespace(type="text", text="wer", snapshot="Answer"),
+            start("fallback"), start("text"), delta("text_delta", text="More"),
+        ])
+        events.get_final_message.return_value = SimpleNamespace(stop_reason=stop_reason)
         client = MagicMock()
         client.beta.messages.stream.return_value = stream
         client.messages.stream.return_value = stream
@@ -243,7 +257,7 @@ class ChatTests(unittest.TestCase):
         ):
             answer = providers.ask_model(settings, "system", [("user", "hi")])
 
-        self.assertEqual(answer, "Answer")
+        self.assertEqual(answer, "Answer\nMore")
         kwargs = client.beta.messages.stream.call_args.kwargs
         self.assertEqual(kwargs["fallbacks"], "default")
         self.assertEqual(kwargs["betas"], ["server-side-fallback-2026-07-01"])
@@ -267,7 +281,73 @@ class ChatTests(unittest.TestCase):
         ):
             answer = providers.ask_model(settings, "system", [("user", "hi")])
 
-        self.assertIn("declined", answer)
+        self.assertEqual(answer, "The model declined to answer this question.")
+
+    def test_claude_request_ends_when_the_reader_stops_while_it_is_thinking(self):
+        client = self._claude_client()
+        settings = providers.Settings("anthropic", "claude-haiku-5-5", "local")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k"}), patch.object(
+            providers, "_anthropic_client", return_value=client
+        ):
+            pieces = providers.stream_model(settings, "system", [("user", "hi")])
+            self.assertEqual(next(pieces), "")
+            pieces.close()
+
+        client.messages.stream.return_value.__exit__.assert_called_once()
+
+    def test_openai_compatible_request_ends_when_the_reader_stops(self):
+        client, stream = MagicMock(), MagicMock()
+        client.chat.completions.create.return_value = stream
+        stream.__iter__.return_value = iter([
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=part))])
+            for part in (None, "Hello", " there")
+        ])
+        with patch.object(providers, "_openai_compatible", return_value=client):
+            pieces = providers.stream_model(self._local_settings(), "system", [("user", "hi")])
+            self.assertEqual([next(pieces), next(pieces)], ["", "Hello"])
+            stream.close.assert_not_called()
+            pieces.close()
+
+        stream.close.assert_called_once()
+
+    def _bedrock(self, llm):
+        for patcher in (
+            patch.dict(os.environ, {"AWS_REGION": "r", "AWS_BEARER_TOKEN_BEDROCK": "k"}),
+            patch.object(providers, "_bedrock_chat", return_value=llm),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return providers.Settings("bedrock", "some-model", "local")
+
+    def test_bedrock_streams_only_the_text(self):
+        llm = MagicMock()
+        llm.stream.return_value = iter([
+            SimpleNamespace(content=content) for content in (
+                [{"type": "reasoning_content", "index": 0}],
+                [{"type": "text", "text": "Hel", "index": 1}],
+                [{"type": "text", "text": "lo", "index": 1}],
+                [],
+                [{"type": "text", "text": "Bye", "index": 2}],
+            )
+        ])
+        settings = self._bedrock(llm)
+
+        pieces = list(providers.stream_model(settings, "system", [("user", "hi")]))
+
+        self.assertEqual(pieces, ["", "Hel", "lo", "", "\nBye"])
+
+    def test_bedrock_without_the_streaming_permission_gets_the_whole_answer(self):
+        class Denied(Exception):
+            response = {"Error": {"Code": "AccessDeniedException"}}
+
+        llm = MagicMock()
+        llm.stream.return_value.__iter__.side_effect = Denied()  # the request is sent on first read
+        llm.invoke.return_value = SimpleNamespace(content="Whole answer")
+        settings = self._bedrock(llm)
+
+        self.assertEqual(
+            list(providers.stream_model(settings, "system", [("user", "hi")])), ["Whole answer"]
+        )
 
     def test_missing_key_raises_configuration_error(self):
         settings = providers.Settings("openai", "some-model", "local")

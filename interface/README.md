@@ -66,7 +66,7 @@ including other local ports, are refused.
 | `GET` / `POST /api/conversations` | `list_conversations` / `create_conversation` |
 | `GET` / `PATCH` / `DELETE /api/conversations/{id}` | `get_conversation` / `rename_conversation` / `delete_conversation` |
 | `POST /api/conversations/{id}/ask` | `ask` (`replace: true` puts this question in place of the last one; without a `question` it asks the last one again) |
-| `POST /api/conversations/{id}/stop` | `stop` (stop waiting for the answer) |
+| `POST /api/conversations/{id}/stop` | `stop` (end the answer; what there is of it is saved) |
 | `POST /api/index/refresh` | `refresh_index` |
 | `GET /api/documents` | `list_documents` |
 | `POST /api/documents` (multipart `files`) | `add_uploads` |
@@ -77,6 +77,11 @@ including other local ports, are refused.
 | `POST /api/folder/choose` | `choose_folder` (the native picker, in the app window; when it answers `restarting: true`, wait for `/api/health` and reload) |
 | `GET /api/search?q=&k=` | `search` |
 | `POST /api/sync/{setup,status,backup,restore}` | `sync` |
+
+With `Accept: text/event-stream`, `ask` sends the answer as it is written:
+`sources` (the passages, after the search), `token` (a piece of text), then
+`done` (the saved answer) or `error`. If the page goes away, the answer is
+stopped and what there is of it is saved.
 
 `Api.add_files` (by path) has no route: a browser sends file contents, not
 paths. It stays for a native file picker.

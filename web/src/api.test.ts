@@ -77,29 +77,23 @@ describe("errors", () => {
 });
 
 describe("ask", () => {
-  const saved = { role: "assistant", content: "Hi there", sources: ["a.md"] };
+  const passages = [{ source: "a.md", chunk_index: 0, text: "Hi" }];
+  const saved = { role: "assistant", content: "Hi there", sources: ["a.md"], passages };
 
-  it("reports sources and tokens as they stream, then the saved answer", async () => {
+  it("reports passages and tokens as they stream, then the saved answer", async () => {
     answer(
       stream([
-        'event: sources\ndata: ["a.md"]\n\nevent: tok',
+        `event: sources\ndata: ${JSON.stringify(passages)}\n\nevent: tok`,
         'en\ndata: "Hi "\n\nevent: token\ndata: "there"\n\n',
         `event: done\ndata: ${JSON.stringify(saved)}\n\n`,
       ]),
       sse,
     );
-    const onSources = vi.fn();
+    const onPassages = vi.fn();
     const tokens: string[] = [];
-    await expect(api.ask("t", "Hello?", { onSources, onToken: (text) => tokens.push(text) })).resolves.toEqual(saved);
-    expect(onSources).toHaveBeenCalledWith(["a.md"]);
+    await expect(api.ask("t", "Hello?", { onPassages, onToken: (text) => tokens.push(text) })).resolves.toEqual(saved);
+    expect(onPassages).toHaveBeenCalledWith(passages);
     expect(tokens).toEqual(["Hi ", "there"]);
-  });
-
-  it("works with a server that sends the whole answer at once", async () => {
-    answer(JSON.stringify(saved), { headers: { "content-type": "application/json" } });
-    const onToken = vi.fn();
-    await expect(api.ask("t", "Hello?", { onToken })).resolves.toEqual(saved);
-    expect(onToken).toHaveBeenCalledExactlyOnceWith("Hi there");
   });
 
   it("fails when the stream reports an error or ends early", async () => {

@@ -196,6 +196,18 @@ class ConversationTests(ApiTestCase):
         )
 
 
+PASSAGES = [{"source": "q3.pdf", "chunk_index": 0, "text": "Revenue"}]
+
+
+def answer_pieces(*pieces, passages=()):
+    """What ``graph.answer_with_citations`` returns."""
+    return list(passages), (piece for piece in pieces)
+
+
+def answering(text, passages=()):
+    return lambda question, history: answer_pieces(text, passages=passages)
+
+
 class AskTests(ApiTestCase):
     def setUp(self):
         super().setUp()
@@ -206,7 +218,7 @@ class AskTests(ApiTestCase):
 
     def test_saves_question_answer_and_passages(self):
         passage = {"source": "q3.pdf", "chunk_index": 2, "text": "Revenue " * 100}
-        with patch.object(api, "_answer", return_value=("4.82M [1]", [passage])) as answer:
+        with patch.object(api, "_answer", side_effect=answering("4.82M [1]", [passage])) as answer:
             reply = self.api.ask(self.thread_id, "Q3 revenue?")
 
         self.assertEqual(reply["content"], "4.82M [1]")
@@ -229,7 +241,7 @@ class AskTests(ApiTestCase):
                 {"role": "assistant", "content": "Failed", "retry_question": "Earlier"},
             ],
         )
-        with patch.object(api, "_answer", return_value=("ok", [])) as answer:
+        with patch.object(api, "_answer", side_effect=answering("ok")) as answer:
             self.api.ask("saved", "Next")
             self.api.ask("saved", "Again")
 
@@ -241,7 +253,7 @@ class AskTests(ApiTestCase):
     def test_failure_is_saved_and_asking_again_replaces_it(self):
         with patch.object(api, "_answer", side_effect=RuntimeError("timed out")):
             failed = self.api.ask(self.thread_id, "Q3?")
-        with patch.object(api, "_answer", return_value=("fine", [])) as answer:
+        with patch.object(api, "_answer", side_effect=answering("fine")) as answer:
             self.api.ask(self.thread_id, replace=True)
 
         self.assertEqual((failed["retry_question"], failed["error"]), ("Q3?", "error"))
@@ -258,7 +270,7 @@ class AskTests(ApiTestCase):
                 self.assertEqual(self.api.ask(self.thread_id, "Q?")["error"], kind)
 
     def test_edited_question_replaces_only_the_last_turn(self):
-        with patch.object(api, "_answer", side_effect=[("a1", []), ("a2", []), ("a3", [])]) as answer:
+        with patch.object(api, "_answer", side_effect=[answer_pieces("a1"), answer_pieces("a2"), answer_pieces("a3")]) as answer:
             self.api.ask(self.thread_id, "First")
             self.api.ask(self.thread_id, "Second")
             self.api.ask(self.thread_id, "Second, edited", replace=True)
@@ -266,29 +278,94 @@ class AskTests(ApiTestCase):
         self.assertEqual(self.contents(), ["First", "a1", "Second, edited", "a3"])
         self.assertEqual([m["content"] for m in answer.call_args.args[1]], ["First", "a1"])
 
-    def test_stop_saves_the_question_and_drops_the_late_answer(self):
-        started, finish, replies = threading.Event(), threading.Event(), []
+    def ask_until(self, pieces, **kwargs):
+        """Ask in a thread with a model that waits before its last piece."""
+        waiting, go_on, closed, replies = (
+            threading.Event(), threading.Event(), threading.Event(), []
+        )
 
-        def slow(question, history):
-            started.set()
-            finish.wait(5)
-            return "too late", []
+        def model():
+            try:
+                yield from pieces[:-1]
+                waiting.set()
+                go_on.wait(5)
+                yield pieces[-1]
+                self.fail("The model was read after Stop")
+            finally:
+                closed.set()
 
-        with patch.object(api, "_answer", side_effect=slow):
-            asking = threading.Thread(target=lambda: replies.append(self.api.ask(self.thread_id, "Q?")))
-            asking.start()
-            self.assertTrue(started.wait(5))
-            with self.assertApiError("unavailable"):
-                self.api.ask(self.thread_id, "Another at the same time")
-            stopped = self.api.stop(self.thread_id)
-            with patch.object(api, "_answer", return_value=("next", [])):
-                self.api.ask(self.thread_id, "Next?")
-            finish.set()
-            asking.join(5)
+        def ask():
+            with patch.object(api, "_answer", return_value=(PASSAGES, model())):
+                replies.append(self.api.ask(self.thread_id, "Q?", **kwargs))
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        self.assertTrue(waiting.wait(5))
+
+        def finish():
+            go_on.set()
+            thread.join(5)
+            self.assertTrue(closed.is_set())
+            return replies[0]
+
+        return finish
+
+    def test_reports_passages_then_pieces(self):
+        seen = []
+        with patch.object(api, "_answer", return_value=answer_pieces("", "One ", "", "two ", passages=PASSAGES)):
+            reply = self.api.ask(
+                self.thread_id, "Q?",
+                on_passages=lambda passages: seen.append([p["source"] for p in passages]),
+                on_token=seen.append,
+            )
+
+        self.assertEqual(seen, [["q3.pdf"], "One ", "two "])
+        self.assertEqual(reply["content"], "One two")
+
+    def test_stop_keeps_the_part_that_arrived_and_ends_the_request(self):
+        finish = self.ask_until(["So ", "far", " too late"])
+
+        stopped = self.api.stop(self.thread_id)
+
+        self.assertEqual(finish(), stopped)
+        self.assertEqual((stopped["content"], stopped["stopped"]), ("So far", True))
+        self.assertEqual(stopped["sources"], ["q3.pdf"])
+        self.assertEqual(self.contents(), ["Q?", "So far"])
+        # It is an answer, so the next question can refer to it.
+        with patch.object(api, "_answer", side_effect=answering("ok")) as answer:
+            self.api.ask(self.thread_id, "Go on")
+        self.assertEqual([m["content"] for m in answer.call_args.args[1]], ["Q?", "So far"])
+
+    def test_stop_before_the_first_word_saves_only_the_question(self):
+        finish = self.ask_until(["", "too late"])
+        with self.assertApiError("unavailable"):
+            self.api.ask(self.thread_id, "Another at the same time")
+
+        stopped = self.api.stop(self.thread_id)
 
         self.assertEqual((stopped["error"], stopped["retry_question"]), ("stopped", "Q?"))
-        self.assertEqual(replies, [stopped])
-        self.assertEqual(self.contents(), ["Q?", "Stopped.", "Next?", "next"])
+        self.assertEqual(finish(), stopped)
+        self.assertEqual(self.contents(), ["Q?", "Stopped."])
+
+    def test_stop_for_an_earlier_question_leaves_this_one_alone(self):
+        finish = self.ask_until(["Here", "."], turn_id="second")
+
+        self.assertIsNone(self.api.stop(self.thread_id, "first"))
+        self.assertEqual(self.api.stop(self.thread_id, "second")["content"], "Here")
+        finish()
+
+    def test_a_refusal_drops_the_text_before_it(self):
+        def model():
+            yield "Half an ans"
+            raise providers.ModelDeclined
+
+        with patch.object(api, "_answer", return_value=(PASSAGES, model())):
+            reply = self.api.ask(self.thread_id, "Q?")
+
+        self.assertEqual(
+            reply,
+            {"role": "assistant", "content": "The model declined to answer this question.", "sources": []},
+        )
 
     def test_stop_without_a_running_question(self):
         self.assertIsNone(self.api.stop(self.thread_id))

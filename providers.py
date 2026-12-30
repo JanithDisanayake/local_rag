@@ -304,20 +304,42 @@ def list_chat_models(provider_id):
 
 # --- Chat ----------------------------------------------------------------------
 
+class ModelDeclined(Exception):
+    """The model refused to answer. Text it sent before that must not be kept."""
+
+    def __init__(self):
+        super().__init__("The model declined to answer this question.")
+
+
 def ask_model(settings, system, messages):
     """Send one chat turn. ``messages`` is a list of ``(role, text)`` pairs."""
+    if settings.chat_provider == "bedrock" and settings.chat_model_or_default:
+        return _ask_bedrock(settings.chat_model_or_default, system, messages)
+    try:
+        return "".join(stream_model(settings, system, messages)).strip()
+    except ModelDeclined as declined:
+        return str(declined)
+
+
+def stream_model(settings, system, messages):
+    """Like ``ask_model``, but yields the answer in pieces as they arrive.
+
+    A piece can be empty: the model is busy, for example thinking. Closing the
+    generator then, or after any other piece, ends the request to the provider.
+    """
     provider_id = settings.chat_provider
     model = settings.chat_model_or_default
     if not model:
         raise ProviderConfigurationError("Choose a chat model from the picker under the chat box.")
     if provider_id == "anthropic":
-        return _ask_claude(model, system, messages)
-    if provider_id in ("roar", "openai", LOCAL_CHAT):
-        return _ask_openai_compatible(provider_id, model, system, messages)
-    return _ask_bedrock(model, system, messages)
+        yield from _stream_claude(model, system, messages)
+    elif provider_id in ("roar", "openai", LOCAL_CHAT):
+        yield from _stream_openai_compatible(provider_id, model, system, messages)
+    else:
+        yield from _stream_bedrock(model, system, messages)
 
 
-def _ask_claude(model, system, messages):
+def _stream_claude(model, system, messages):
     client = _anthropic_client(_credential("ANTHROPIC_API_KEY"))
     request = {
         "model": model,
@@ -325,22 +347,29 @@ def _ask_claude(model, system, messages):
         "system": system,
         "messages": [{"role": role, "content": text} for role, text in messages],
     }
-    # Streaming keeps long answers clear of HTTP timeouts. On models that
-    # support it, a refused request is re-run on a fallback model server-side.
+    # On models that support it, a refused request is re-run on a fallback model
+    # server-side. It goes on in the same stream; text sent before stays valid.
     if model in _CLAUDE_FALLBACK_MODELS:
         stream = client.beta.messages.stream(
             betas=["server-side-fallback-2026-07-01"], fallbacks="default", **request
         )
     else:
         stream = client.messages.stream(**request)
+    started = False
     with stream as events:
-        response = events.get_final_message()
-    if response.stop_reason == "refusal":
-        return "The model declined to answer this question."
-    return "\n".join(block.text for block in response.content if block.type == "text").strip()
+        for event in events:
+            piece = ""
+            if event.type == "content_block_start" and event.content_block.type == "text":
+                piece = "\n" if started else ""
+                started = True
+            elif event.type == "content_block_delta" and event.delta.type == "text_delta":
+                piece = event.delta.text
+            yield piece
+        if events.get_final_message().stop_reason == "refusal":
+            raise ModelDeclined
 
 
-def _ask_openai_compatible(provider_id, model, system, messages):
+def _stream_openai_compatible(provider_id, model, system, messages):
     import openai
 
     client = _openai_compatible(provider_id)
@@ -351,8 +380,9 @@ def _ask_openai_compatible(provider_id, model, system, messages):
         # would block every later question. Cap the answer length.
         request["max_tokens"] = LOCAL_MAX_ANSWER_TOKENS
     finish_reason = None
+    stream = None
     try:
-        # Streamed: Roar AI stops non-streamed requests after about two minutes.
+        # Roar AI stops requests that aren't streamed after about two minutes.
         stream = client.chat.completions.create(
             model=model,
             messages=[{"role": "system", "content": system}]
@@ -360,14 +390,10 @@ def _ask_openai_compatible(provider_id, model, system, messages):
             stream=True,
             **request,
         )
-        parts = []
         for chunk in stream:
-            if not chunk.choices:
-                continue
-            choice = chunk.choices[0]
-            if choice.delta and choice.delta.content:
-                parts.append(choice.delta.content)
+            choice = chunk.choices[0] if chunk.choices else None
             finish_reason = getattr(choice, "finish_reason", None) or finish_reason
+            yield (choice.delta.content if choice and choice.delta else None) or ""
     except openai.APIConnectionError as error:
         if provider_id != LOCAL_CHAT:
             raise
@@ -382,13 +408,14 @@ def _ask_openai_compatible(provider_id, model, system, messages):
             f"The local server doesn't have the model '{model}'. Download it "
             f"first (for Ollama: ollama pull {model}), or pick another model."
         ) from error
-    answer = "".join(parts).strip()
+    finally:
+        if hasattr(stream, "close"):
+            stream.close()
     if provider_id == LOCAL_CHAT and finish_reason == "length":
-        answer += (
+        yield (
             "\n\n_(The answer was cut off because it got too long. Small local "
             "models sometimes repeat themselves; a larger model usually helps.)_"
         )
-    return answer
 
 
 @lru_cache(maxsize=4)
@@ -398,7 +425,7 @@ def _bedrock_chat(model, region, token):
     return ChatBedrockConverse(model_id=model, region_name=region, max_tokens=1024)
 
 
-def _ask_bedrock(model, system, messages):
+def _bedrock_request(model, system, messages):
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
     llm = _bedrock_chat(model, _credential("AWS_REGION"), _credential("AWS_BEARER_TOKEN_BEDROCK"))
@@ -406,13 +433,46 @@ def _ask_bedrock(model, system, messages):
         (AIMessage if role == "assistant" else HumanMessage)(content=text)
         for role, text in messages
     ]
-    content = llm.invoke(history).content
+    return llm, history
+
+
+def _text_blocks(content):
+    """``(block index, text)`` pairs; the content is a string or a list of blocks."""
     if isinstance(content, str):
-        return content
-    return "\n".join(
-        block.get("text", "") for block in content
+        return [(0, content)]
+    return [
+        (block.get("index", position), block.get("text", ""))
+        for position, block in enumerate(content)
         if isinstance(block, dict) and block.get("type") == "text"
-    ).strip()
+    ]
+
+
+def _ask_bedrock(model, system, messages):
+    llm, history = _bedrock_request(model, system, messages)
+    return "\n".join(text for _, text in _text_blocks(llm.invoke(history).content)).strip()
+
+
+def _stream_bedrock(model, system, messages):
+    llm, history = _bedrock_request(model, system, messages)
+    current = None
+    chunks = llm.stream(history)
+    try:
+        for chunk in chunks:
+            piece = ""
+            for index, text in _text_blocks(chunk.content):
+                if text:
+                    piece += ("\n" if current not in (None, index) else "") + text
+                    current = index
+            yield piece
+    except Exception as error:
+        # AWS has a separate permission for streaming. Without it, ask for the
+        # whole answer, which says so if the key itself is the problem.
+        if current is not None or not is_rejected_key(error):
+            raise
+        yield _ask_bedrock(model, system, messages)
+    finally:
+        if hasattr(chunks, "close"):
+            chunks.close()
 
 
 # --- Embeddings ------------------------------------------------------------------

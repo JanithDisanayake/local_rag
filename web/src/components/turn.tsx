@@ -59,7 +59,14 @@ export function Question({ text, onEdit }: { text: string; onEdit?: (question: s
   );
 }
 
-export function Reply({ reply, onRetry }: { reply: Message; onRetry?: () => void }) {
+interface ReplyProps {
+  reply: Message;
+  /** The answer is still arriving. */
+  writing?: boolean;
+  onRetry?: () => void;
+}
+
+export function Reply({ reply, writing = false, onRetry }: ReplyProps) {
   const [highlight, setHighlight] = useState<{ number: number } | null>(null);
   const count = reply.passages?.length ?? 0;
 
@@ -71,11 +78,14 @@ export function Reply({ reply, onRetry }: { reply: Message; onRetry?: () => void
       <Markdown passages={count} onCite={(number) => setHighlight({ number })}>
         {reply.content}
       </Markdown>
-      <Sources reply={reply} highlight={highlight} />
-      <div className="text-muted-foreground mt-2 -ml-2 flex gap-1">
-        <CopyButton text={withoutCitations(reply.content, count)} />
-        {onRetry && <RetryButton onClick={onRetry} />}
-      </div>
+      {reply.stopped && <p className="text-muted-foreground mt-3 text-sm">You stopped this answer.</p>}
+      <Sources reply={reply} highlight={highlight} writing={writing} />
+      {!writing && (
+        <div className="text-muted-foreground mt-2 -ml-2 flex gap-1">
+          <CopyButton text={withoutCitations(reply.content, count)} />
+          {onRetry && <RetryButton onClick={onRetry} />}
+        </div>
+      )}
     </div>
   );
 }

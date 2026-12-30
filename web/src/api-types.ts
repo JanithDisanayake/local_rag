@@ -79,6 +79,8 @@ export interface Message {
   sources?: string[];
   /** Missing on answers from the Streamlit app, which have only `sources`. */
   passages?: Passage[];
+  /** Cut short: the answer is what had arrived. */
+  stopped?: boolean;
   /** Why there is no answer. */
   error?: ApiErrorKind | "stopped";
   /** Set on an answer that failed: the question to ask again. */
@@ -105,7 +107,8 @@ export interface AskOptions {
   /** Put this question in place of the last one and its answer. */
   replace?: boolean;
   signal?: AbortSignal;
-  onSources?: (sources: string[]) => void;
+  /** What the search found, before the first word. */
+  onPassages?: (passages: Passage[]) => void;
   onToken?: (text: string) => void;
 }
 
