@@ -135,7 +135,7 @@ jobs:
           rm -f "$RUNNER_TEMP/notary_key.p8"
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.archive }}
